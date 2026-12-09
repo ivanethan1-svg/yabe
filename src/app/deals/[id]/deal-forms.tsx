@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
+import { buyLabelAction, markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
 
 export function ShipForm({ dealId }: { dealId: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(markShippedAction, {});
@@ -52,6 +52,43 @@ export function ProblemForm({ dealId }: { dealId: string }) {
       <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Report the problem"}</button>
       <button type="button" className="btn ghost wide" onClick={() => setOpen(false)}>Never mind</button>
       {state.error && <p className="alert" role="alert">{state.error}</p>}
+    </form>
+  );
+}
+
+type Addr = { name: string; street1: string; street2?: string; city: string; state: string; zip: string };
+
+/** Seller buys Yabe's prepaid label: confirm the return address, then print. */
+export function LabelForm({ dealId, saved, signature }: { dealId: string; saved: Addr | null; signature: boolean }) {
+  const [state, run, pending] = useActionState<FormState, FormData>(buyLabelAction, {});
+  const [manual, setManual] = useState(false);
+  const v = { ...saved, ...state.values } as Partial<Record<keyof Addr, string>>;
+  if (manual) {
+    return (
+      <div style={{ display: "grid", gap: 8 }}>
+        <ShipForm dealId={dealId} />
+        <button className="btn ghost wide" onClick={() => setManual(false)}>Use a Yabe prepaid label instead</button>
+      </div>
+    );
+  }
+  return (
+    <form action={run} style={{ display: "grid", gap: 10 }}>
+      <input type="hidden" name="dealId" value={dealId} />
+      <b>Ship from</b>
+      <label>Name<input name="name" required autoComplete="name" defaultValue={v.name} /></label>
+      <label>Street<input name="street1" required autoComplete="address-line1" defaultValue={v.street1} /></label>
+      <label>Apt, suite (optional)<input name="street2" autoComplete="address-line2" defaultValue={v.street2} /></label>
+      <div className="two" style={{ gap: 10, gridTemplateColumns: "2fr 1fr 1.4fr" }}>
+        <label>City<input name="city" required autoComplete="address-level2" defaultValue={v.city} /></label>
+        <label>State<input name="state" required maxLength={2} autoComplete="address-level1" defaultValue={v.state} /></label>
+        <label>ZIP<input name="zip" required maxLength={5} inputMode="numeric" autoComplete="postal-code" defaultValue={v.zip} /></label>
+      </div>
+      <button className="btn wide" disabled={pending}>{pending ? "Buying the label…" : "Get prepaid label"}</button>
+      <small className="who">
+        Free for you: the buyer already paid shipping.{signature ? " A signature will be required on delivery." : ""}
+      </small>
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
+      <button type="button" className="btn ghost wide" onClick={() => setManual(true)}>I&apos;ll ship it myself</button>
     </form>
   );
 }

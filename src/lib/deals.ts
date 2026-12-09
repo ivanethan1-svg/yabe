@@ -14,6 +14,8 @@ import {
   type Role,
 } from "./deal-rules";
 import { formatMoney } from "./money";
+import { isPickupOnly } from "./rules";
+import { isLocal, shippingQuoteCents } from "./shipping-quote";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -208,23 +210,36 @@ export function check(v: { ok: true } | { ok: false; reason: string }) {
   if (!v.ok) throw new DealError(v.reason);
 }
 
-/** A seller accepts a wanted listing. Opens the chat and returns the deal id. */
-export async function acceptListing(listingId: string, sellerId: string): Promise<string> {
+/**
+ * A seller accepts a wanted listing, shipping from `shipFromZip`. Fixes the
+ * shipping quote, opens the chat and returns the deal id.
+ */
+export async function acceptListing(listingId: string, sellerId: string, shipFromZip: string): Promise<string> {
   if (!isUuid(listingId)) throw new DealError("Listing not found.");
+  if (!/^\d{5}$/.test(shipFromZip)) throw new DealError("Enter the 5-digit ZIP code you'd ship from.");
   return db.transaction(async (tx) => {
     const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
     if (!l) throw new DealError("Listing not found.");
     check(canAccept(l, sellerId));
+    const pickup = isPickupOnly(l.category);
+    if (pickup && !isLocal(shipFromZip, l.shipToZip)) {
+      throw new DealError(`Furniture is local pickup only, and you're not near ZIP ${l.shipToZip}.`);
+    }
+    const shippingCents = shippingQuoteCents(l.category, shipFromZip, l.shipToZip);
     await tx.update(listing).set({ status: "talking", updatedAt: new Date() }).where(eq(listing.id, l.id));
     const [d] = await tx
       .insert(deal)
-      .values({ listingId: l.id, buyerId: l.buyerId, sellerId, priceCents: l.priceCents })
+      .values({ listingId: l.id, buyerId: l.buyerId, sellerId, priceCents: l.priceCents, shipFromZip, shippingCents })
       .returning({ id: deal.id });
     const [seller, buyer] = await Promise.all([nameOf(tx, sellerId), nameOf(tx, l.buyerId)]);
     await note(
       tx,
       d.id,
-      `${seller} accepted ${buyer}'s offer of ${formatMoney(l.priceCents)}. Swap photos and agree on details before confirming.`,
+      `${seller} accepted ${buyer}'s offer of ${formatMoney(l.priceCents)}. ` +
+        (pickup
+          ? "This is a local pickup. "
+          : `Shipping from ZIP ${shipFromZip} is ${formatMoney(shippingCents)}, paid by the buyer. `) +
+        "Swap photos and agree on details before confirming.",
     );
     return d.id;
   });
@@ -255,8 +270,13 @@ export async function confirmDeal(dealId: string, userId: string): Promise<Confi
     if (both) Object.assign(patch, { stage: "confirmed", confirmedAt: now });
     await tx.update(deal).set({ ...patch, updatedAt: now }).where(eq(deal.id, d.id));
     const name = await nameOf(tx, userId);
-    await note(tx, d.id, `${name} confirmed the deal at ${formatMoney(d.priceCents)}.`);
-    if (both) await note(tx, d.id, "Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery.");
+    // One note, so the two sentences can never show up in the wrong order.
+    await note(
+      tx,
+      d.id,
+      `${name} confirmed the deal at ${formatMoney(d.priceCents)}.` +
+        (both ? " Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery." : ""),
+    );
     return { bothConfirmed: both };
   });
 }

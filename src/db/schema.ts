@@ -2,12 +2,23 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+
+/** A US street address, as carriers need it for labels. */
+export type Address = {
+  name: string;
+  street1: string;
+  street2?: string;
+  city: string;
+  state: string;
+  zip: string;
+};
 
 // ---------------------------------------------------------------------------
 // Accounts (shape required by Better Auth)
@@ -23,6 +34,8 @@ export const user = pgTable("user", {
   stripeAccountId: text("stripe_account_id").unique(),
   /** True once Stripe says the account can receive transfers. */
   payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
+  /** Where this person ships from as a seller. Saved the first time they buy a label. */
+  shipFrom: jsonb("ship_from").$type<Address>(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -161,6 +174,10 @@ export const deal = pgTable(
     buyerConfirmedAt: timestamp("buyer_confirmed_at"),
     sellerConfirmedAt: timestamp("seller_confirmed_at"),
     confirmedAt: timestamp("confirmed_at"),
+    /** Seller's ZIP when they accepted, used for the shipping quote and pickup distance. */
+    shipFromZip: text("ship_from_zip"),
+    /** The buyer's full address, collected by Stripe Checkout. */
+    shipTo: jsonb("ship_to").$type<Address>(),
     /** Shipping the buyer pays, from Yabe's quote. 0 for local pickup. */
     shippingCents: integer("shipping_cents").notNull().default(0),
     paidAt: timestamp("paid_at"),
@@ -233,6 +250,33 @@ export const payment = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [index("payment_deal_idx").on(t.dealId)],
+);
+
+// ---------------------------------------------------------------------------
+// Shipping labels Yabe bought (through Shippo)
+// ---------------------------------------------------------------------------
+
+export const shipment = pgTable(
+  "shipment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    /** Shippo transaction id, or null when the seller entered their own tracking number. */
+    shippoTransactionId: text("shippo_transaction_id").unique(),
+    carrier: text("carrier").notNull(),
+    service: text("service"),
+    trackingNumber: text("tracking_number").notNull(),
+    trackingUrl: text("tracking_url"),
+    labelCostCents: integer("label_cost_cents"),
+    signatureRequired: boolean("signature_required").notNull().default(false),
+    /** Latest carrier status, e.g. TRANSIT or DELIVERED. */
+    trackingStatus: text("tracking_status"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("shipment_deal_idx").on(t.dealId), index("shipment_tracking_idx").on(t.trackingNumber)],
 );
 
 export const disputeStatus = pgEnum("dispute_status", ["open", "resolved"]);

@@ -23,6 +23,12 @@ const fakeStripe = {
       retrieve: record("sessions.retrieve", (id) => ({
         id,
         payment_status: "paid",
+        collected_information: {
+          shipping_details: {
+            name: "Maya Lopez",
+            address: { line1: "1 W Elm St", city: "Chicago", state: "IL", postal_code: "60610", country: "US" },
+          },
+        },
         payment_intent: { id: `pi_for_${id}`, latest_charge: `ch_for_${id}` },
       })),
     },
@@ -31,6 +37,26 @@ const fakeStripe = {
   transfers: { create: record("transfers.create", () => ({ id: "tr_1" })) },
 };
 vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
+
+// A stand-in for Shippo.
+let carrierStatus = "TRANSIT";
+const buyLabel = vi.fn<(opts: unknown) => Promise<object>>(async () => ({
+  transactionId: "shippo_tx_1",
+  carrier: "USPS",
+  service: "Ground Advantage",
+  trackingNumber: "9400100000000000000001",
+  trackingUrl: "https://tools.usps.com/track",
+  labelUrl: "https://shippo.test/label.pdf",
+  costCents: 8_40,
+}));
+vi.mock("@/lib/shippo", () => ({
+  shippoConfigured: () => true,
+  buyLabel: (o: unknown) => buyLabel(o),
+  labelUrl: async () => "https://shippo.test/label.pdf",
+  trackingStatus: async () => carrierStatus,
+  watchTracking: async () => {},
+  LabelError: class extends Error {},
+}));
 
 const { acceptListing, confirmDeal, getDealForUser, getMessages } = await import("@/lib/deals");
 const { createListing } = await import("@/lib/listings");
@@ -48,7 +74,7 @@ const base = {
 
 async function confirmedDeal(category: "Sneakers" | "Furniture" = "Sneakers") {
   const l = await createListing("maya", { ...base, category });
-  const dealId = await acceptListing(l, "jordan");
+  const dealId = await acceptListing(l, "jordan", "60614");
   await confirmDeal(dealId, "maya");
   await confirmDeal(dealId, "jordan");
   return { dealId, listingId: l };
@@ -90,12 +116,13 @@ describe("buyer pays", () => {
     const url = await payments.startCheckout(dealId, "maya", "https://yabe.test");
     expect(url).toMatch(/^https:\/\/checkout\.stripe\.test/);
     const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
-    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 3_00]);
+    // Item, shipping quote (sneakers within the region), 3% protection.
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_00]);
 
     await expect(payments.startCheckout(dealId, "jordan", "https://yabe.test")).rejects.toThrow(/Only the buyer/);
 
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
-    expect(p).toMatchObject({ totalCents: 103_00, status: "pending" });
+    expect(p).toMatchObject({ totalCents: 115_00, status: "pending" });
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.onCheckoutCompleted(p.checkoutSessionId); // webhooks can repeat
     expect(await stage(dealId)).toBe("paid");
@@ -158,6 +185,35 @@ describe("paying the seller", () => {
     await expect(payments.markShipped(dealId, "jordan", "USPS", "9400111899223")).rejects.toThrow(/pickup/);
     await payments.markHandedOver(dealId, "jordan");
     expect(await stage(dealId)).toBe("delivered");
+  });
+});
+
+describe("shipping", () => {
+  it("rejects furniture pickup that isn't local", async () => {
+    const l = await createListing("maya", { ...base, category: "Furniture" });
+    await expect(acceptListing(l, "jordan", "10001")).rejects.toThrow(/local pickup/);
+  });
+
+  it("buys a Yabe label to the address from checkout, then tracking marks it delivered", async () => {
+    const { dealId } = await paidDeal();
+    const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201" };
+    await payments.buyYabeLabel(dealId, "jordan", from);
+    const opts = buyLabel.mock.calls[0][0] as { to: { zip: string }; signature: boolean };
+    expect(opts.to.zip).toBe("60610");
+    expect(opts.signature).toBe(false);
+    const d = await getDealForUser(dealId, "jordan");
+    expect(d).toMatchObject({ stage: "shipped", carrier: "USPS", trackingNumber: "9400100000000000000001" });
+    const [j] = await db.select().from(user).where(eq(user.id, "jordan"));
+    expect(j.shipFrom?.zip).toBe("60201");
+    expect(await payments.labelLinkForSeller(dealId, "maya")).toBeNull(); // buyer can't fetch the label
+
+    await payments.onTrackingUpdate("9400100000000000000001");
+    expect(await stage(dealId)).toBe("shipped");
+    carrierStatus = "DELIVERED";
+    await payments.onTrackingUpdate("9400100000000000000001");
+    await payments.onTrackingUpdate("9400100000000000000001"); // repeats are harmless
+    expect(await stage(dealId)).toBe("delivered");
+    carrierStatus = "TRANSIT";
   });
 });
 

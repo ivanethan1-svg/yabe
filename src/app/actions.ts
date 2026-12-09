@@ -8,6 +8,7 @@ import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
+  buyYabeLabel,
   cancelUnshipped,
   confirmReceipt,
   markDelivered,
@@ -129,9 +130,9 @@ export async function acceptListingAction(_prev: FormState, form: FormData): Pro
   const me = await requireUser(`/listings/${listingId}`);
   let dealId: string;
   try {
-    dealId = await acceptListing(listingId, me.id);
+    dealId = await acceptListing(listingId, me.id, String(form.get("shipFromZip") ?? "").trim());
   } catch (e) {
-    if (e instanceof DealError) return { error: e.message };
+    if (e instanceof DealError) return { error: e.message, values: formValues(form) };
     throw e;
   }
   revalidatePath("/");
@@ -206,6 +207,22 @@ export async function markShippedAction(_prev: FormState, form: FormData): Promi
   return dealStep(form, (dealId, userId) =>
     markShipped(dealId, userId, parsed.data.carrier, parsed.data.trackingNumber.toUpperCase()),
   );
+}
+
+const addressInput = z.object({
+  name: z.string().trim().min(2, "Enter the sender name.").max(60),
+  street1: z.string().trim().min(3, "Enter the street address.").max(100),
+  street2: z.string().trim().max(100).optional().transform((v) => v || undefined),
+  city: z.string().trim().min(2, "Enter the city.").max(60),
+  state: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, "Use the 2-letter state, like IL."),
+  zip: z.string().trim().regex(/^\d{5}$/, "Enter a 5-digit ZIP code."),
+});
+
+export async function buyLabelAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const parsed = addressInput.safeParse(Object.fromEntries(form.entries()));
+  if (!parsed.success) return { error: parsed.error.issues[0].message, values: formValues(form) };
+  const result = await dealStep(form, (dealId, userId) => buyYabeLabel(dealId, userId, parsed.data));
+  return result.error ? { ...result, values: formValues(form) } : result;
 }
 
 export async function handOverAction(_prev: FormState, form: FormData) {

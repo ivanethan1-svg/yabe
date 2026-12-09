@@ -30,7 +30,11 @@ import { buyerProtectionFee, buyerTotal, formatMoney, sellerFee, sellerPayout } 
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
-import { ProblemForm, ShipForm } from "./deal-forms";
+import { LabelForm, ProblemForm, ShipForm } from "./deal-forms";
+import { db } from "@/db";
+import { shipment, user, type Address } from "@/db/schema";
+import { shippoConfigured } from "@/lib/shippo";
+import { eq } from "drizzle-orm";
 
 const shortDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 const testTools = () => process.env.YABE_TEST_TOOLS === "true";
@@ -46,7 +50,16 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
   const me = await requireUser(`/deals/${id}`);
   const d = await getDealForUser(id, me.id);
   if (!d) notFound();
-  const messages = await getMessages(d.id);
+  const [messages, [ship], [seller]] = await Promise.all([
+    getMessages(d.id),
+    db.select().from(shipment).where(eq(shipment.dealId, d.id)),
+    db.select({ shipFrom: user.shipFrom }).from(user).where(eq(user.id, d.sellerId)),
+  ]);
+  const extras: Extras = {
+    hasYabeLabel: Boolean(ship?.shippoTransactionId),
+    trackingUrl: ship?.trackingUrl ?? null,
+    savedFrom: d.role === "seller" ? (seller?.shipFrom ?? null) : null,
+  };
 
   const otherName = d.role === "buyer" ? d.sellerName : d.buyerName;
   const lines: ChatLine[] = messages.map((m) => ({
@@ -90,7 +103,7 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
               </div>
             </div>
             <Steps d={d} />
-            <DealActions d={d} otherName={otherName} />
+            <DealActions d={d} otherName={otherName} x={extras} />
             <Summary d={d} />
           </div>
         </aside>
@@ -123,7 +136,9 @@ function Steps({ d }: { d: DealView }) {
   );
 }
 
-function DealActions({ d, otherName }: { d: DealView; otherName: string }) {
+type Extras = { hasYabeLabel: boolean; trackingUrl: string | null; savedFrom: Address | null };
+
+function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: Extras }) {
   const fields = { dealId: d.id };
   const f = facts(d);
   const pickup = isPickupOnly(d.category);
@@ -194,6 +209,8 @@ function DealActions({ d, otherName }: { d: DealView; otherName: string }) {
             <p className="note"><b>{d.buyerName} paid.</b> {pickup ? "Meet up and hand it over" : "Ship it"} by {by}.</p>
             {pickup ? (
               <ActionButton action={handOverAction} fields={fields} label="Mark handed over" confirmText="Confirm you handed the item to the buyer?" />
+            ) : shippoConfigured() ? (
+              <LabelForm dealId={d.id} saved={x.savedFrom} signature={isHighValue(d.priceCents)} />
             ) : (
               <ShipForm dealId={d.id} />
             )}
@@ -225,6 +242,11 @@ function DealActions({ d, otherName }: { d: DealView; otherName: string }) {
         return stack(
           <>
             {wait(status)}
+            {inTransit && x.hasYabeLabel && (
+              <a className="btn ghost wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
+                Print the label again
+              </a>
+            )}
             <small className="who">
               You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : "3 days after delivery"} if no problem is reported.
             </small>
@@ -234,7 +256,12 @@ function DealActions({ d, otherName }: { d: DealView; otherName: string }) {
       }
       return stack(
         <>
-          {inTransit && <p className="note">On its way: {d.carrier} tracking {d.trackingNumber}.</p>}
+          {inTransit && (
+            <p className="note">
+              On its way: {d.carrier} tracking{" "}
+              {x.trackingUrl ? <a href={x.trackingUrl} target="_blank" rel="noreferrer">{d.trackingNumber}</a> : d.trackingNumber}.
+            </p>
+          )}
           <ActionButton
             action={confirmReceiptAction}
             fields={fields}

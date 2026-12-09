@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq, lt } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@/db";
-import { deal, dispute, listing, payment, user } from "@/db/schema";
+import { deal, dispute, listing, payment, shipment, user, type Address } from "@/db/schema";
 import {
   autoReleaseDue,
   canCancelUnshipped,
@@ -16,7 +16,9 @@ import {
 } from "./deal-rules";
 import { check, DealError, lockDeal, nameOf, note, type Tx } from "./deals";
 import { buyerProtectionFee, buyerTotal, formatMoney, sellerPayout } from "./money";
-import { DISPUTE_WINDOW_DAYS, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
+import { DISPUTE_WINDOW_DAYS, isHighValue, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
+import { PARCELS } from "./shipping-quote";
+import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus, watchTracking } from "./shippo";
 import { getStripe } from "./stripe";
 
 // How money moves (Stripe Connect, "separate charges and transfers"):
@@ -106,6 +108,7 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
         line("Yabe buyer protection (3%)", protection),
       ],
       payment_intent_data: { transfer_group: d.id, metadata: { deal_id: d.id } },
+      ...(d.shippingCents > 0 ? { shipping_address_collection: { allowed_countries: ["US" as const] } } : {}),
       metadata: { deal_id: d.id },
       client_reference_id: d.id,
       success_url: `${origin}/deals/${d.id}?paid=1`,
@@ -153,7 +156,19 @@ export async function onCheckoutCompleted(sessionId: string) {
       .update(payment)
       .set({ status: "succeeded", paymentIntentId: pi.id, chargeId, updatedAt: now })
       .where(eq(payment.id, p.id));
-    await tx.update(deal).set({ stage: "paid", paidAt: now, updatedAt: now }).where(eq(deal.id, d.id));
+    const ship = session.collected_information?.shipping_details;
+    const shipTo: Address | null =
+      ship?.address?.line1 && ship.address.city && ship.address.state && ship.address.postal_code
+        ? {
+            name: ship.name,
+            street1: ship.address.line1,
+            ...(ship.address.line2 ? { street2: ship.address.line2 } : {}),
+            city: ship.address.city,
+            state: ship.address.state,
+            zip: ship.address.postal_code,
+          }
+        : null;
+    await tx.update(deal).set({ stage: "paid", paidAt: now, shipTo, updatedAt: now }).where(eq(deal.id, d.id));
     const buyer = await nameOf(tx, d.buyerId);
     await note(
       tx,
@@ -173,7 +188,7 @@ export async function onCheckoutExpired(sessionId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Shipping and delivery (stage 4 replaces manual tracking with Yabe labels)
+// Shipping and delivery
 // ---------------------------------------------------------------------------
 
 export async function markShipped(dealId: string, sellerId: string, carrier: string, trackingNumber: string) {
@@ -185,8 +200,80 @@ export async function markShipped(dealId: string, sellerId: string, carrier: str
       .update(deal)
       .set({ stage: "shipped", shippedAt: now, carrier, trackingNumber, updatedAt: now })
       .where(eq(deal.id, d.id));
+    await tx.insert(shipment).values({ dealId: d.id, carrier, trackingNumber });
     await note(tx, d.id, `${await nameOf(tx, sellerId)} shipped it with ${carrier}, tracking ${trackingNumber}.`);
   });
+  // Ask for tracking updates so delivery is detected. Best effort: the buyer can still confirm by hand.
+  if (shippoConfigured()) await watchTracking(carrier, trackingNumber).catch((e) => console.error("watchTracking", e));
+}
+
+/**
+ * The seller buys Yabe's prepaid label (Yabe pays for it from the shipping the
+ * buyer paid). Saves the seller's return address for next time.
+ */
+export async function buyYabeLabel(dealId: string, sellerId: string, from: Address) {
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
+    check(canMarkShipped(facts, role));
+    if (!d.shipTo) throw new DealError("The buyer's address is missing. Contact Yabe support.");
+    const parcel = PARCELS[facts.category as keyof typeof PARCELS] ?? PARCELS.Electronics;
+    const signature = isHighValue(d.priceCents);
+    let label;
+    try {
+      label = await buyLabel({ from, to: d.shipTo, parcel, signature, dealId: d.id });
+    } catch (e) {
+      if (e instanceof LabelError) throw new DealError(`Couldn't buy the label: ${e.message}`);
+      throw e;
+    }
+    const now = new Date();
+    await tx.update(user).set({ shipFrom: from, updatedAt: now }).where(eq(user.id, sellerId));
+    await tx.insert(shipment).values({
+      dealId: d.id,
+      shippoTransactionId: label.transactionId,
+      carrier: label.carrier,
+      service: label.service,
+      trackingNumber: label.trackingNumber,
+      trackingUrl: label.trackingUrl,
+      labelCostCents: label.costCents,
+      signatureRequired: signature,
+    });
+    await tx
+      .update(deal)
+      .set({ stage: "shipped", shippedAt: now, carrier: label.carrier, trackingNumber: label.trackingNumber, updatedAt: now })
+      .where(eq(deal.id, d.id));
+    await note(
+      tx,
+      d.id,
+      `${await nameOf(tx, sellerId)} printed a Yabe label: ${label.carrier} ${label.service}, tracking ${label.trackingNumber}` +
+        (signature ? ". A signature is required on delivery." : "."),
+    );
+  });
+}
+
+/** The seller's label, if Yabe bought it. Returns a fresh download link. */
+export async function labelLinkForSeller(dealId: string, sellerId: string) {
+  const [row] = await db
+    .select({ tx: shipment.shippoTransactionId })
+    .from(shipment)
+    .innerJoin(deal, eq(deal.id, shipment.dealId))
+    .where(and(eq(shipment.dealId, dealId), eq(deal.sellerId, sellerId)));
+  return row?.tx ? labelUrl(row.tx) : null;
+}
+
+/**
+ * Shippo says tracking changed. The webhook body isn't signed, so re-read the
+ * status from Shippo before acting on it.
+ */
+export async function onTrackingUpdate(trackingNumber: string) {
+  const [s] = await db.select().from(shipment).where(eq(shipment.trackingNumber, trackingNumber));
+  if (!s) return;
+  const status = await trackingStatus(s.carrier, s.trackingNumber);
+  await db.update(shipment).set({ trackingStatus: status, updatedAt: new Date() }).where(eq(shipment.id, s.id));
+  if (status === "DELIVERED") {
+    await markDelivered(s.dealId).catch((e) => {
+      if (!(e instanceof DealError)) throw e; // already delivered or disputed: nothing to do
+    });
+  }
 }
 
 export async function markHandedOver(dealId: string, sellerId: string) {

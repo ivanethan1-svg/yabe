@@ -41,10 +41,10 @@ beforeEach(async () => {
 describe("deals", () => {
   it("accepting locks the listing to one seller and opens the chat", async () => {
     const l = await createListing("maya", base);
-    const dealId = await acceptListing(l, "jordan");
+    const dealId = await acceptListing(l, "jordan", "10001");
     expect(await status(l)).toBe("talking");
-    await expect(acceptListing(l, "sam")).rejects.toThrow(/Another seller/);
-    await expect(acceptListing(l, "maya")).rejects.toThrow(DealError);
+    await expect(acceptListing(l, "sam", "10001")).rejects.toThrow(/Another seller/);
+    await expect(acceptListing(l, "maya", "10001")).rejects.toThrow(DealError);
 
     const msgs = await getMessages(dealId);
     expect(msgs[0]).toMatchObject({ senderId: null });
@@ -58,12 +58,12 @@ describe("deals", () => {
 
   it("two sellers racing to accept: only one wins", async () => {
     const l = await createListing("maya", base);
-    const results = await Promise.allSettled([acceptListing(l, "jordan"), acceptListing(l, "sam")]);
+    const results = await Promise.allSettled([acceptListing(l, "jordan", "10001"), acceptListing(l, "sam", "10001")]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
 
   it("only the buyer and seller can chat or see photos", async () => {
-    const dealId = await acceptListing(await createListing("maya", base), "jordan");
+    const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
     await sendMessage(dealId, "maya", { body: "Can you send the box?" });
     await sendMessage(dealId, "jordan", { photoKey: "deals/x/a.jpg" });
     await expect(sendMessage(dealId, "sam", { body: "hi" })).rejects.toThrow("Deal not found.");
@@ -75,7 +75,7 @@ describe("deals", () => {
   });
 
   it("both confirming moves the deal to confirmed; undo works before that", async () => {
-    const dealId = await acceptListing(await createListing("maya", base), "jordan");
+    const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
     expect(await confirmDeal(dealId, "maya")).toEqual({ bothConfirmed: false });
     await undoConfirm(dealId, "maya");
     expect((await getDealForUser(dealId, "maya"))?.buyerConfirmed).toBe(false);
@@ -89,12 +89,12 @@ describe("deals", () => {
   });
 
   it("the seller must set up payouts before confirming", async () => {
-    const dealId = await acceptListing(await createListing("maya", base), "sam");
+    const dealId = await acceptListing(await createListing("maya", base), "sam", "10001");
     await expect(confirmDeal(dealId, "sam")).rejects.toThrow(/payouts/);
   });
 
   it("over $500 the seller must send a photo before confirming", async () => {
-    const dealId = await acceptListing(await createListing("maya", { ...base, price: 650 }), "jordan");
+    const dealId = await acceptListing(await createListing("maya", { ...base, price: 650 }), "jordan", "10001");
     await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
     await sendMessage(dealId, "maya", { photoKey: "deals/x/buyer.jpg" }); // a buyer photo doesn't count
     await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
@@ -104,11 +104,11 @@ describe("deals", () => {
 
   it("backing out cancels the deal and reopens the listing for other sellers", async () => {
     const l = await createListing("maya", base);
-    const dealId = await acceptListing(l, "jordan");
+    const dealId = await acceptListing(l, "jordan", "10001");
     await backOut(dealId, "jordan");
     expect(await status(l)).toBe("open");
     expect((await getDealForUser(dealId, "maya"))?.stage).toBe("cancelled");
     await expect(sendMessage(dealId, "maya", { body: "hello?" })).rejects.toThrow(/cancelled/);
-    await expect(acceptListing(l, "sam")).resolves.toBeTypeOf("string");
+    await expect(acceptListing(l, "sam", "10001")).resolves.toBeTypeOf("string");
   });
 });

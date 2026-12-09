@@ -13,7 +13,7 @@ Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
 | 1. Accounts and wanted listings | Done |
 | 2. Chat and photos | Done |
 | 3. Stripe test-mode payments and holds | Done |
-| 4. Shipping labels and tracking | Next |
+| 4. Shipping labels and tracking | Done |
 
 The marketplace rules (categories, fees, $500 threshold, pickup-only categories) live in `src/lib/rules.ts`.
 
@@ -53,6 +53,17 @@ To try it locally:
 3. Pay with Stripe's test card `4242 4242 4242 4242`, any future date and any CVC.
 
 The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMENTS=true`.
+
+## Shipping (Shippo test mode)
+
+- When a seller accepts, they enter the ZIP they ship from. Yabe's quote (`src/lib/shipping-quote.ts`: a base price
+  per category, plus 25% per region crossed) is fixed on the deal and the buyer pays it at checkout.
+- Stripe Checkout collects the buyer's street address.
+- The seller confirms their return address and clicks "Get prepaid label". Yabe buys the cheapest label through
+  Shippo, with signature confirmation over $500. The seller can still choose to ship with their own label.
+- Shippo's `track_updated` webhook marks delivery, which starts the 3-day problem window. Yabe re-reads the status
+  from Shippo rather than trusting the webhook body.
+- Furniture is local pickup only: the seller's ZIP must share its first three digits with the buyer's.
 
 ## Tests
 
