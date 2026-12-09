@@ -1,0 +1,41 @@
+import Link from "next/link";
+import { takeDownListing } from "@/app/actions";
+import { ListingCard } from "@/components/listing-card";
+import { listByBuyer } from "@/lib/listings";
+import { requireUser } from "@/lib/session";
+
+export const metadata = { title: "My listings" };
+
+export default async function MyListingsPage() {
+  const me = await requireUser("/my-listings");
+  const listings = await listByBuyer(me.id);
+  return (
+    <>
+      <div className="head">
+        <div>
+          <h1>Your wanted listings</h1>
+          <p className="sub">What you are hunting for, and whether a seller has bitten.</p>
+        </div>
+        <Link href="/post" className="btn">Post what you want</Link>
+      </div>
+      {listings.length === 0 ? (
+        <div className="empty">
+          You have not posted anything yet. <Link href="/post">Tell sellers what you want.</Link>
+        </div>
+      ) : (
+        <div className="grid">
+          {listings.map((l) => (
+            <ListingCard key={l.id} l={l}>
+              {l.status === "open" && (
+                <form action={takeDownListing} style={{ width: "100%" }}>
+                  <input type="hidden" name="id" value={l.id} />
+                  <button className="btn ghost wide">Take down</button>
+                </form>
+              )}
+            </ListingCard>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

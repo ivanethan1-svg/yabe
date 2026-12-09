@@ -1,0 +1,49 @@
+# Yabe
+
+Yabe is a reverse marketplace for resellers. Buyers post what they want and the price they'll pay. A seller accepts,
+they chat and swap photos, both confirm, the buyer pays (Yabe holds the money), the seller ships, and the seller is
+paid when the buyer is happy or 3 days after delivery.
+
+Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
+
+## What's built
+
+| Stage | Status |
+| --- | --- |
+| 1. Accounts and wanted listings | Done |
+| 2. Chat and photos | Next |
+| 3. Stripe test-mode payments and holds | Planned |
+| 4. Shipping labels and tracking | Planned |
+
+The marketplace rules (categories, fees, $500 threshold, pickup-only categories) live in `src/lib/rules.ts`.
+
+## Stack
+
+Next.js 16 (App Router, TypeScript), Tailwind CSS, Postgres with Drizzle ORM, Better Auth for accounts, Vitest for tests.
+Money is stored in whole cents.
+
+## Run it on your computer
+
+You need Node.js 22+ and a Postgres database.
+
+```bash
+npm install
+cp .env.example .env          # then fill in DATABASE_URL and BETTER_AUTH_SECRET
+npm run db:migrate            # creates the tables
+npm run dev                   # open http://localhost:3000
+```
+
+## Tests
+
+Tests use a separate database, `yabe_test` by default (set `TEST_DATABASE_URL` to change it).
+
+```bash
+createdb yabe_test
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/yabe_test npm run db:migrate
+npm test
+```
+
+## Changing the database
+
+Edit `src/db/schema.ts`, then run `npm run db:generate` to write a migration into `drizzle/`, and `npm run db:migrate`
+to apply it.
