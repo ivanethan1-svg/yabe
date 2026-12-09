@@ -7,6 +7,14 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
+import {
+  acceptListing,
+  backOut,
+  confirmDeal,
+  DealError,
+  sendMessage,
+  undoConfirm,
+} from "@/lib/deals";
 import { closeListing, createListing } from "@/lib/listings";
 import { requireUser, safeNext } from "@/lib/session";
 
@@ -82,4 +90,56 @@ export async function takeDownListing(form: FormData) {
   await closeListing(String(form.get("id")), me.id);
   revalidatePath("/");
   revalidatePath("/my-listings");
+}
+
+// ---------------------------------------------------------------------------
+// Deals
+// ---------------------------------------------------------------------------
+
+async function dealStep(form: FormData, run: (dealId: string, userId: string) => Promise<unknown>): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  const me = await requireUser(`/deals/${dealId}`);
+  try {
+    await run(dealId, me.id);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message };
+    throw e;
+  }
+  revalidatePath(`/deals/${dealId}`);
+  revalidatePath("/deals");
+  revalidatePath("/");
+  return {};
+}
+
+export async function acceptListingAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const listingId = String(form.get("listingId") ?? "");
+  const me = await requireUser(`/listings/${listingId}`);
+  let dealId: string;
+  try {
+    dealId = await acceptListing(listingId, me.id);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message };
+    throw e;
+  }
+  revalidatePath("/");
+  redirect(`/deals/${dealId}`);
+}
+
+export async function sendMessageAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const body = String(form.get("body") ?? "").trim();
+  if (!body) return {};
+  if (body.length > 2000) return { error: "Keep messages under 2,000 characters." };
+  return dealStep(form, (dealId, userId) => sendMessage(dealId, userId, { body }));
+}
+
+export async function confirmAction(_prev: FormState, form: FormData) {
+  return dealStep(form, confirmDeal);
+}
+
+export async function undoConfirmAction(_prev: FormState, form: FormData) {
+  return dealStep(form, undoConfirm);
+}
+
+export async function backOutAction(_prev: FormState, form: FormData) {
+  return dealStep(form, backOut);
 }

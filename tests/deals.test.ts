@@ -1,0 +1,109 @@
+import { eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, it } from "vitest";
+import { db } from "@/db";
+import { listing, user } from "@/db/schema";
+import {
+  acceptListing,
+  backOut,
+  confirmDeal,
+  DealError,
+  getDealForUser,
+  getMessages,
+  listDealsForUser,
+  photoKeyForUser,
+  sendMessage,
+  undoConfirm,
+} from "@/lib/deals";
+import { createListing } from "@/lib/listings";
+
+const base = {
+  title: "Rolex Submariner",
+  category: "Watches" as const,
+  price: 95,
+  condition: "Used, excellent" as const,
+  size: null,
+  details: null,
+  shipToZip: "10001",
+};
+
+const status = async (id: string) =>
+  (await db.select({ s: listing.status }).from(listing).where(eq(listing.id, id)))[0].s;
+
+beforeEach(async () => {
+  await db.execute(sql`truncate table "message", "deal", "listing", "user" cascade`);
+  await db.insert(user).values([
+    { id: "maya", name: "Maya", email: "maya@example.com" },
+    { id: "jordan", name: "Jordan", email: "jordan@example.com" },
+    { id: "sam", name: "Sam", email: "sam@example.com" },
+  ]);
+});
+
+describe("deals", () => {
+  it("accepting locks the listing to one seller and opens the chat", async () => {
+    const l = await createListing("maya", base);
+    const dealId = await acceptListing(l, "jordan");
+    expect(await status(l)).toBe("talking");
+    await expect(acceptListing(l, "sam")).rejects.toThrow(/Another seller/);
+    await expect(acceptListing(l, "maya")).rejects.toThrow(DealError);
+
+    const msgs = await getMessages(dealId);
+    expect(msgs[0]).toMatchObject({ senderId: null });
+    expect(msgs[0].body).toContain("Jordan accepted Maya's offer of $95");
+
+    expect((await getDealForUser(dealId, "maya"))?.role).toBe("buyer");
+    expect((await getDealForUser(dealId, "jordan"))?.role).toBe("seller");
+    expect(await getDealForUser(dealId, "sam")).toBeNull();
+    expect(await listDealsForUser("jordan")).toHaveLength(1);
+  });
+
+  it("two sellers racing to accept: only one wins", async () => {
+    const l = await createListing("maya", base);
+    const results = await Promise.allSettled([acceptListing(l, "jordan"), acceptListing(l, "sam")]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  });
+
+  it("only the buyer and seller can chat or see photos", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "jordan");
+    await sendMessage(dealId, "maya", { body: "Can you send the box?" });
+    await sendMessage(dealId, "jordan", { photoKey: "deals/x/a.jpg" });
+    await expect(sendMessage(dealId, "sam", { body: "hi" })).rejects.toThrow("Deal not found.");
+
+    const photo = (await getMessages(dealId)).find((m) => m.hasPhoto)!;
+    expect(await photoKeyForUser(photo.id, "maya")).toBe("deals/x/a.jpg");
+    expect(await photoKeyForUser(photo.id, "sam")).toBeNull();
+    expect((await getDealForUser(dealId, "maya"))?.sellerSentPhoto).toBe(true);
+  });
+
+  it("both confirming moves the deal to confirmed; undo works before that", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "jordan");
+    expect(await confirmDeal(dealId, "maya")).toEqual({ bothConfirmed: false });
+    await undoConfirm(dealId, "maya");
+    expect((await getDealForUser(dealId, "maya"))?.buyerConfirmed).toBe(false);
+
+    await confirmDeal(dealId, "maya");
+    expect(await confirmDeal(dealId, "jordan")).toEqual({ bothConfirmed: true });
+    const d = await getDealForUser(dealId, "maya");
+    expect(d?.stage).toBe("confirmed");
+    await expect(backOut(dealId, "maya")).rejects.toThrow(DealError);
+    await expect(undoConfirm(dealId, "jordan")).rejects.toThrow(DealError);
+  });
+
+  it("over $500 the seller must send a photo before confirming", async () => {
+    const dealId = await acceptListing(await createListing("maya", { ...base, price: 650 }), "jordan");
+    await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
+    await sendMessage(dealId, "maya", { photoKey: "deals/x/buyer.jpg" }); // a buyer photo doesn't count
+    await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
+    await sendMessage(dealId, "jordan", { photoKey: "deals/x/seller.jpg" });
+    await expect(confirmDeal(dealId, "jordan")).resolves.toEqual({ bothConfirmed: false });
+  });
+
+  it("backing out cancels the deal and reopens the listing for other sellers", async () => {
+    const l = await createListing("maya", base);
+    const dealId = await acceptListing(l, "jordan");
+    await backOut(dealId, "jordan");
+    expect(await status(l)).toBe("open");
+    expect((await getDealForUser(dealId, "maya"))?.stage).toBe("cancelled");
+    await expect(sendMessage(dealId, "maya", { body: "hello?" })).rejects.toThrow(/cancelled/);
+    await expect(acceptListing(l, "sam")).resolves.toBeTypeOf("string");
+  });
+});

@@ -11,8 +11,8 @@ Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
 | Stage | Status |
 | --- | --- |
 | 1. Accounts and wanted listings | Done |
-| 2. Chat and photos | Next |
-| 3. Stripe test-mode payments and holds | Planned |
+| 2. Chat and photos | Done |
+| 3. Stripe test-mode payments and holds | Next |
 | 4. Shipping labels and tracking | Planned |
 
 The marketplace rules (categories, fees, $500 threshold, pickup-only categories) live in `src/lib/rules.ts`.

@@ -8,6 +8,13 @@
       "when": 1796856893759,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796857081676,
+      "tag": "0001_deals_and_chat",
+      "breakpoints": true
     }
   ]
 }

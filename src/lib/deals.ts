@@ -1,0 +1,261 @@
+import "server-only";
+import { and, asc, desc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { db } from "@/db";
+import { deal, listing, message, user, type Deal, type DealStage } from "@/db/schema";
+import {
+  canAccept,
+  canBackOut,
+  canChat,
+  canConfirm,
+  canUndoConfirm,
+  completesConfirm,
+  type DealFacts,
+  type Role,
+} from "./deal-rules";
+import { formatMoney } from "./money";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** A rule was broken. The message is safe to show to the person. */
+export class DealError extends Error {}
+
+const buyerUser = alias(user, "buyer_user");
+const sellerUser = alias(user, "seller_user");
+
+export type DealView = {
+  id: string;
+  listingId: string;
+  title: string;
+  category: string;
+  shipToZip: string;
+  priceCents: number;
+  stage: DealStage;
+  buyerId: string;
+  buyerName: string;
+  sellerId: string;
+  sellerName: string;
+  buyerConfirmed: boolean;
+  sellerConfirmed: boolean;
+  sellerSentPhoto: boolean;
+  updatedAt: Date;
+  role: Role;
+};
+
+const dealColumns = {
+  id: deal.id,
+  listingId: deal.listingId,
+  title: listing.title,
+  category: listing.category,
+  shipToZip: listing.shipToZip,
+  priceCents: deal.priceCents,
+  stage: deal.stage,
+  buyerId: deal.buyerId,
+  buyerName: buyerUser.name,
+  sellerId: deal.sellerId,
+  sellerName: sellerUser.name,
+  buyerConfirmedAt: deal.buyerConfirmedAt,
+  sellerConfirmedAt: deal.sellerConfirmedAt,
+  updatedAt: deal.updatedAt,
+  sellerSentPhoto: sql<boolean>`exists (
+    select 1 from ${message}
+    where ${message.dealId} = ${deal.id}
+      and ${message.senderId} = ${deal.sellerId}
+      and ${message.photoKey} is not null)`,
+};
+
+function dealQuery(q: Pick<Tx, "select"> = db) {
+  return q
+    .select(dealColumns)
+    .from(deal)
+    .innerJoin(listing, eq(listing.id, deal.listingId))
+    .innerJoin(buyerUser, eq(buyerUser.id, deal.buyerId))
+    .innerJoin(sellerUser, eq(sellerUser.id, deal.sellerId));
+}
+
+function toView(r: Awaited<ReturnType<typeof dealQuery>>[number], userId: string): DealView {
+  const { buyerConfirmedAt, sellerConfirmedAt, ...rest } = r;
+  return {
+    ...rest,
+    buyerConfirmed: buyerConfirmedAt !== null,
+    sellerConfirmed: sellerConfirmedAt !== null,
+    role: r.buyerId === userId ? "buyer" : "seller",
+  };
+}
+
+const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
+
+/** The deal, if `userId` is its buyer or seller. Otherwise null. */
+export async function getDealForUser(dealId: string, userId: string): Promise<DealView | null> {
+  if (!isUuid(dealId)) return null;
+  const [row] = await dealQuery()
+    .where(and(eq(deal.id, dealId), or(eq(deal.buyerId, userId), eq(deal.sellerId, userId))));
+  return row ? toView(row, userId) : null;
+}
+
+export async function listDealsForUser(userId: string): Promise<DealView[]> {
+  const rows = await dealQuery()
+    .where(or(eq(deal.buyerId, userId), eq(deal.sellerId, userId)))
+    .orderBy(desc(deal.updatedAt));
+  return rows.map((r) => toView(r, userId));
+}
+
+/** The live deal on a listing (not cancelled), if any. */
+export async function activeDealForListing(listingId: string) {
+  const [row] = await db
+    .select({ id: deal.id, buyerId: deal.buyerId, sellerId: deal.sellerId })
+    .from(deal)
+    .where(and(eq(deal.listingId, listingId), sql`${deal.stage} <> 'cancelled'`))
+    .orderBy(desc(deal.createdAt))
+    .limit(1);
+  return row ?? null;
+}
+
+export type ChatMessage = {
+  id: string;
+  senderId: string | null;
+  body: string | null;
+  hasPhoto: boolean;
+  createdAt: Date;
+};
+
+export async function getMessages(dealId: string): Promise<ChatMessage[]> {
+  return db
+    .select({
+      id: message.id,
+      senderId: message.senderId,
+      body: message.body,
+      hasPhoto: sql<boolean>`${message.photoKey} is not null`,
+      createdAt: message.createdAt,
+    })
+    .from(message)
+    .where(eq(message.dealId, dealId))
+    .orderBy(asc(message.createdAt), asc(message.id));
+}
+
+/** The storage key of a photo message, if `userId` belongs to its deal. */
+export async function photoKeyForUser(messageId: string, userId: string) {
+  if (!isUuid(messageId)) return null;
+  const [row] = await db
+    .select({ key: message.photoKey })
+    .from(message)
+    .innerJoin(deal, eq(deal.id, message.dealId))
+    .where(and(eq(message.id, messageId), or(eq(deal.buyerId, userId), eq(deal.sellerId, userId))));
+  return row?.key ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Changes. Each runs in a transaction and locks the rows it checks.
+// ---------------------------------------------------------------------------
+
+const note = (tx: Tx, dealId: string, body: string) =>
+  tx.insert(message).values({ dealId, senderId: null, body });
+
+async function lockDeal(tx: Tx, dealId: string, userId: string) {
+  if (!isUuid(dealId)) throw new DealError("Deal not found.");
+  const [d] = await tx.select().from(deal).where(eq(deal.id, dealId)).for("update");
+  if (!d || (d.buyerId !== userId && d.sellerId !== userId)) throw new DealError("Deal not found.");
+  const [{ sent }] = await tx
+    .select({ sent: sql<boolean>`count(*) > 0` })
+    .from(message)
+    .where(and(eq(message.dealId, dealId), eq(message.senderId, d.sellerId), isNotNull(message.photoKey)));
+  const facts: DealFacts = {
+    stage: d.stage,
+    priceCents: d.priceCents,
+    buyerConfirmed: d.buyerConfirmedAt !== null,
+    sellerConfirmed: d.sellerConfirmedAt !== null,
+    sellerSentPhoto: sent,
+  };
+  const role: Role = d.buyerId === userId ? "buyer" : "seller";
+  return { d, facts, role };
+}
+
+async function nameOf(tx: Tx, userId: string) {
+  const [u] = await tx.select({ name: user.name }).from(user).where(eq(user.id, userId));
+  return u?.name ?? "Someone";
+}
+
+function check(v: { ok: true } | { ok: false; reason: string }) {
+  if (!v.ok) throw new DealError(v.reason);
+}
+
+/** A seller accepts a wanted listing. Opens the chat and returns the deal id. */
+export async function acceptListing(listingId: string, sellerId: string): Promise<string> {
+  if (!isUuid(listingId)) throw new DealError("Listing not found.");
+  return db.transaction(async (tx) => {
+    const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
+    if (!l) throw new DealError("Listing not found.");
+    check(canAccept(l, sellerId));
+    await tx.update(listing).set({ status: "talking", updatedAt: new Date() }).where(eq(listing.id, l.id));
+    const [d] = await tx
+      .insert(deal)
+      .values({ listingId: l.id, buyerId: l.buyerId, sellerId, priceCents: l.priceCents })
+      .returning({ id: deal.id });
+    const [seller, buyer] = await Promise.all([nameOf(tx, sellerId), nameOf(tx, l.buyerId)]);
+    await note(
+      tx,
+      d.id,
+      `${seller} accepted ${buyer}'s offer of ${formatMoney(l.priceCents)}. Swap photos and agree on details before confirming.`,
+    );
+    return d.id;
+  });
+}
+
+export async function sendMessage(
+  dealId: string,
+  userId: string,
+  content: { body: string } | { photoKey: string },
+) {
+  await db.transaction(async (tx) => {
+    const { d } = await lockDeal(tx, dealId, userId);
+    check(canChat(d.stage));
+    await tx.insert(message).values({ dealId, senderId: userId, ...content });
+    await tx.update(deal).set({ updatedAt: new Date() }).where(eq(deal.id, dealId));
+  });
+}
+
+export type ConfirmResult = { bothConfirmed: boolean };
+
+export async function confirmDeal(dealId: string, userId: string): Promise<ConfirmResult> {
+  return db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, userId);
+    check(canConfirm(facts, role));
+    const now = new Date();
+    const both = completesConfirm(facts, role);
+    const patch: Partial<Deal> = role === "buyer" ? { buyerConfirmedAt: now } : { sellerConfirmedAt: now };
+    if (both) Object.assign(patch, { stage: "confirmed", confirmedAt: now });
+    await tx.update(deal).set({ ...patch, updatedAt: now }).where(eq(deal.id, d.id));
+    const name = await nameOf(tx, userId);
+    await note(tx, d.id, `${name} confirmed the deal at ${formatMoney(d.priceCents)}.`);
+    if (both) await note(tx, d.id, "Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery.");
+    return { bothConfirmed: both };
+  });
+}
+
+export async function undoConfirm(dealId: string, userId: string) {
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, userId);
+    check(canUndoConfirm(facts, role));
+    const patch: Partial<Deal> = role === "buyer" ? { buyerConfirmedAt: null } : { sellerConfirmedAt: null };
+    await tx.update(deal).set({ ...patch, updatedAt: new Date() }).where(eq(deal.id, d.id));
+    await note(tx, d.id, `${await nameOf(tx, userId)} took back their confirmation.`);
+  });
+}
+
+/** Either side backs out before both confirm. The listing goes back on the board. */
+export async function backOut(dealId: string, userId: string) {
+  await db.transaction(async (tx) => {
+    const { d, facts } = await lockDeal(tx, dealId, userId);
+    check(canBackOut(facts));
+    const now = new Date();
+    await tx
+      .update(deal)
+      .set({ stage: "cancelled", cancelledById: userId, cancelledAt: now, updatedAt: now })
+      .where(eq(deal.id, d.id));
+    await tx
+      .update(listing)
+      .set({ status: "open", updatedAt: now })
+      .where(and(eq(listing.id, d.listingId), eq(listing.status, "talking")));
+    await note(tx, d.id, `${await nameOf(tx, userId)} backed out. The listing is open again.`);
+  });
+}

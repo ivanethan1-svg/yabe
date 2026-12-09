@@ -26,6 +26,9 @@ export default async function MyListingsPage() {
         <div className="grid">
           {listings.map((l) => (
             <ListingCard key={l.id} l={l}>
+              {l.status === "talking" && (
+                <Link className="btn wide" href={`/listings/${l.id}`}>Open the chat</Link>
+              )}
               {l.status === "open" && (
                 <form action={takeDownListing} style={{ width: "100%" }}>
                   <input type="hidden" name="id" value={l.id} />

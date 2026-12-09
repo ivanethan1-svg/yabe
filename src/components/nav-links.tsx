@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/", label: "Wanted board" },
   { href: "/post", label: "Post what you want" },
   { href: "/my-listings", label: "My listings" },
+  { href: "/deals", label: "Deals" },
 ];
 
 export function NavLinks() {
@@ -14,7 +15,7 @@ export function NavLinks() {
   return (
     <nav className="nav" aria-label="Main">
       {LINKS.map((l) => (
-        <Link key={l.href} href={l.href} aria-current={path === l.href ? "page" : undefined}>
+        <Link key={l.href} href={l.href} aria-current={(l.href === "/" ? path === "/" : path.startsWith(l.href)) ? "page" : undefined}>
           {l.label}
         </Link>
       ))}

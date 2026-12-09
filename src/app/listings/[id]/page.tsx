@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { takeDownListing } from "@/app/actions";
+import { acceptListingAction, takeDownListing } from "@/app/actions";
+import { ActionButton } from "@/components/action-button";
 import { CategoryArt } from "@/components/category-art";
 import { ListingMeta, StatusTag } from "@/components/listing-card";
+import { activeDealForListing } from "@/lib/deals";
 import { getListing } from "@/lib/listings";
 import { formatMoney, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
@@ -19,6 +21,8 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
   const [l, me] = await Promise.all([getListing(id), getCurrentUser()]);
   if (!l) notFound();
   const mine = me?.id === l.buyerId;
+  const active = me && l.status !== "open" ? await activeDealForListing(l.id) : null;
+  const myDeal = active && (active.buyerId === me?.id || active.sellerId === me?.id) ? active : null;
 
   return (
     <>
@@ -39,7 +43,9 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
             {l.createdAt.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
           </div>
 
-          {mine ? (
+          {myDeal ? (
+            <Link className="btn wide" href={`/deals/${myDeal.id}`}>Open the chat</Link>
+          ) : mine ? (
             l.status === "open" ? (
               <form action={takeDownListing}>
                 <input type="hidden" name="id" value={l.id} />
@@ -48,11 +54,16 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
             ) : null
           ) : l.status === "open" ? (
             <>
-              <button className="btn wide" disabled>Accept at {formatMoney(l.priceCents)}</button>
+              <ActionButton
+                action={acceptListingAction}
+                fields={{ listingId: l.id }}
+                label={`Accept at ${formatMoney(l.priceCents)}`}
+                pendingLabel="Opening the chat…"
+              />
               <p className="who" style={{ margin: 0 }}>
-                Accepting and chatting with the buyer arrive in the next update.
-                {" "}If you sell at this price you get {formatMoney(sellerPayout(l.priceCents))} after the{" "}
-                {formatMoney(sellerFee(l.priceCents))} Yabe fee (8%).
+                Accepting opens a chat with {l.buyerName} to swap photos and agree on details. Nothing is final until
+                you both confirm. If you sell at this price you get {formatMoney(sellerPayout(l.priceCents))} after
+                the {formatMoney(sellerFee(l.priceCents))} Yabe fee (8%).
               </p>
             </>
           ) : (

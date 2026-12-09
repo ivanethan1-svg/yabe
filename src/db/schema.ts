@@ -113,6 +113,82 @@ export const listing = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Deals: one seller working with one buyer on a listing
+// ---------------------------------------------------------------------------
+
+/**
+ * talking    – chatting and swapping photos; either side can back out
+ * confirmed  – both sides confirmed; next the buyer is charged (stage 3)
+ * paid       – buyer charged, Yabe holds the money; seller ships or hands over
+ * shipped    – in transit
+ * delivered  – arrived; buyer has 3 days to report a problem
+ * disputed   – buyer reported a problem; money stays on hold
+ * completed  – seller paid out
+ * cancelled  – someone backed out before payment
+ */
+export const dealStage = pgEnum("deal_stage", [
+  "talking",
+  "confirmed",
+  "paid",
+  "shipped",
+  "delivered",
+  "disputed",
+  "completed",
+  "cancelled",
+]);
+
+export const deal = pgTable(
+  "deal",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listing.id, { onDelete: "cascade" }),
+    buyerId: text("buyer_id")
+      .notNull()
+      .references(() => user.id),
+    sellerId: text("seller_id")
+      .notNull()
+      .references(() => user.id),
+    /** The listing price when the seller accepted. Later edits to the listing don't change it. */
+    priceCents: integer("price_cents").notNull(),
+    stage: dealStage("stage").notNull().default("talking"),
+    buyerConfirmedAt: timestamp("buyer_confirmed_at"),
+    sellerConfirmedAt: timestamp("seller_confirmed_at"),
+    confirmedAt: timestamp("confirmed_at"),
+    cancelledById: text("cancelled_by_id").references(() => user.id),
+    cancelledAt: timestamp("cancelled_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("deal_listing_idx").on(t.listingId),
+    index("deal_buyer_idx").on(t.buyerId),
+    index("deal_seller_idx").on(t.sellerId),
+  ],
+);
+
+export const message = pgTable(
+  "message",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    /** Null for Yabe's own system notes ("Jordan confirmed"). */
+    senderId: text("sender_id").references(() => user.id),
+    body: text("body"),
+    /** Storage key of an attached photo, served through /api/photos/[id]. */
+    photoKey: text("photo_key"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("message_deal_created_idx").on(t.dealId, t.createdAt)],
+);
+
 export type User = typeof user.$inferSelect;
+export type Deal = typeof deal.$inferSelect;
+export type DealStage = (typeof dealStage.enumValues)[number];
+export type Message = typeof message.$inferSelect;
 export type Listing = typeof listing.$inferSelect;
 export type ListingStatus = (typeof listingStatus.enumValues)[number];
