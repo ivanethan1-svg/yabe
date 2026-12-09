@@ -8,6 +8,7 @@ const LINKS = [
   { href: "/post", label: "Post what you want" },
   { href: "/my-listings", label: "My listings" },
   { href: "/deals", label: "Deals" },
+  { href: "/payouts", label: "Payouts" },
 ];
 
 export function NavLinks() {

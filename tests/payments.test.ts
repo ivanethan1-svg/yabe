@@ -1,0 +1,175 @@
+import { eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "@/db";
+import { deal, listing, payment, user } from "@/db/schema";
+
+// A stand-in for Stripe that records what Yabe asks it to do.
+const calls: { method: string; args: unknown[] }[] = [];
+let sessionCount = 0;
+const record = (method: string, result: (...a: unknown[]) => unknown) =>
+  vi.fn(async (...args: unknown[]) => {
+    calls.push({ method, args });
+    return result(...args);
+  });
+const fakeStripe = {
+  accounts: {
+    create: record("accounts.create", () => ({ id: "acct_new" })),
+    retrieve: record("accounts.retrieve", () => ({ id: "acct_new", payouts_enabled: true, capabilities: { transfers: "active" } })),
+  },
+  accountLinks: { create: record("accountLinks.create", () => ({ url: "https://connect.stripe.test/onboard" })) },
+  checkout: {
+    sessions: {
+      create: record("sessions.create", () => ({ id: `cs_${++sessionCount}`, url: `https://checkout.stripe.test/${sessionCount}` })),
+      retrieve: record("sessions.retrieve", (id) => ({
+        id,
+        payment_status: "paid",
+        payment_intent: { id: `pi_for_${id}`, latest_charge: `ch_for_${id}` },
+      })),
+    },
+  },
+  refunds: { create: record("refunds.create", () => ({ id: "re_1" })) },
+  transfers: { create: record("transfers.create", () => ({ id: "tr_1" })) },
+};
+vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
+
+const { acceptListing, confirmDeal, getDealForUser, getMessages } = await import("@/lib/deals");
+const { createListing } = await import("@/lib/listings");
+const payments = await import("@/lib/payments");
+
+const base = {
+  title: "Nike Dunk Low Panda",
+  category: "Sneakers" as const,
+  price: 100,
+  condition: "Used, good" as const,
+  size: "US 9",
+  details: null,
+  shipToZip: "60614",
+};
+
+async function confirmedDeal(category: "Sneakers" | "Furniture" = "Sneakers") {
+  const l = await createListing("maya", { ...base, category });
+  const dealId = await acceptListing(l, "jordan");
+  await confirmDeal(dealId, "maya");
+  await confirmDeal(dealId, "jordan");
+  return { dealId, listingId: l };
+}
+
+async function paidDeal(category: "Sneakers" | "Furniture" = "Sneakers") {
+  const ids = await confirmedDeal(category);
+  await payments.startCheckout(ids.dealId, "maya", "https://yabe.test");
+  const [p] = await db.select().from(payment).where(eq(payment.dealId, ids.dealId));
+  await payments.onCheckoutCompleted(p.checkoutSessionId);
+  return { ...ids, sessionId: p.checkoutSessionId };
+}
+
+const stage = async (id: string) => (await getDealForUser(id, "maya"))!.stage;
+const called = (m: string) => calls.filter((c) => c.method === m);
+
+beforeEach(async () => {
+  calls.length = 0;
+  await db.execute(sql`truncate table "dispute", "payment", "message", "deal", "listing", "user" cascade`);
+  await db.insert(user).values([
+    { id: "maya", name: "Maya", email: "maya@example.com" },
+    { id: "jordan", name: "Jordan", email: "jordan@example.com", stripeAccountId: "acct_jordan", payoutsEnabled: true },
+  ]);
+});
+
+describe("seller payouts setup", () => {
+  it("creates an Express account once and returns Stripe's onboarding link", async () => {
+    expect(await payments.payoutSetupLink("maya", "https://yabe.test")).toBe("https://connect.stripe.test/onboard");
+    expect(called("accounts.create")[0].args[0]).toMatchObject({ type: "express", country: "US" });
+    await payments.payoutSetupLink("maya", "https://yabe.test");
+    expect(called("accounts.create")).toHaveLength(1);
+    expect(await payments.refreshPayoutStatus("maya")).toBe(true);
+  });
+});
+
+describe("buyer pays", () => {
+  it("charges price + 3% protection and holds it", async () => {
+    const { dealId } = await confirmedDeal();
+    const url = await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    expect(url).toMatch(/^https:\/\/checkout\.stripe\.test/);
+    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 3_00]);
+
+    await expect(payments.startCheckout(dealId, "jordan", "https://yabe.test")).rejects.toThrow(/Only the buyer/);
+
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(p).toMatchObject({ totalCents: 103_00, status: "pending" });
+    await payments.onCheckoutCompleted(p.checkoutSessionId);
+    await payments.onCheckoutCompleted(p.checkoutSessionId); // webhooks can repeat
+    expect(await stage(dealId)).toBe("paid");
+    const [after] = await db.select().from(payment).where(eq(payment.id, p.id));
+    expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}` });
+    expect(called("transfers.create")).toHaveLength(0); // held, not paid out
+  });
+
+  it("refunds a second payment for an already-paid deal", async () => {
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    await payments.startCheckout(dealId, "maya", "https://yabe.test"); // second tab
+    const ps = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    await payments.onCheckoutCompleted(ps[0].checkoutSessionId);
+    await payments.onCheckoutCompleted(ps[1].checkoutSessionId);
+    expect(called("refunds.create")).toHaveLength(1);
+    const statuses = (await db.select().from(payment).where(eq(payment.dealId, dealId))).map((p) => p.status).sort();
+    expect(statuses).toEqual(["refunded", "succeeded"]);
+  });
+});
+
+describe("paying the seller", () => {
+  it("buyer confirms receipt: transfers price minus 8% to the seller", async () => {
+    const { dealId, listingId } = await paidDeal();
+    await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow(/Nothing to release/);
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.confirmReceipt(dealId, "maya");
+
+    const t = called("transfers.create")[0].args[0];
+    expect(t).toMatchObject({ amount: 92_00, destination: "acct_jordan", transfer_group: dealId });
+    expect(await stage(dealId)).toBe("completed");
+    const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
+    expect(l.status).toBe("sold");
+    expect((await getMessages(dealId)).at(-1)?.body).toContain("$92 was sent to Jordan");
+  });
+
+  it("pays automatically 3 days after delivery, not before", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "UPS", "1Z999AA10123456784");
+    await payments.markDelivered(dealId);
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 2 * 86_400_000))).toEqual({ released: 0, failed: [] });
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 4 * 86_400_000))).toEqual({ released: 1, failed: [] });
+    expect(await stage(dealId)).toBe("completed");
+    expect(called("transfers.create")).toHaveLength(1);
+  });
+
+  it("a reported problem freezes the money", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
+    expect(await stage(dealId)).toBe("disputed");
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 10 * 86_400_000))).toEqual({ released: 0, failed: [] });
+    await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow();
+    expect(called("transfers.create")).toHaveLength(0);
+  });
+
+  it("furniture: seller hands it over in person instead of shipping", async () => {
+    const { dealId } = await paidDeal("Furniture");
+    await expect(payments.markShipped(dealId, "jordan", "USPS", "9400111899223")).rejects.toThrow(/pickup/);
+    await payments.markHandedOver(dealId, "jordan");
+    expect(await stage(dealId)).toBe("delivered");
+  });
+});
+
+describe("refunds", () => {
+  it("buyer can cancel for a full refund only after the ship deadline", async () => {
+    const { dealId, listingId } = await paidDeal();
+    await expect(payments.cancelUnshipped(dealId, "maya")).rejects.toThrow(/still has time/);
+    await db.update(deal).set({ paidAt: new Date(Date.now() - 7 * 86_400_000) }).where(eq(deal.id, dealId));
+    await payments.cancelUnshipped(dealId, "maya");
+    expect(called("refunds.create")).toHaveLength(1);
+    expect(await stage(dealId)).toBe("cancelled");
+    const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
+    expect(l.status).toBe("open");
+  });
+});

@@ -15,7 +15,7 @@ const base = {
 };
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table "message", "deal", "listing", "user" cascade`);
+  await db.execute(sql`truncate table "dispute", "payment", "message", "deal", "listing", "user" cascade`);
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
     { id: "jordan", name: "Jordan", email: "jordan@example.com" },

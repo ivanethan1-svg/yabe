@@ -8,10 +8,23 @@ import { z } from "zod";
 import { auth } from "@/lib/auth";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
+  cancelUnshipped,
+  confirmReceipt,
+  markDelivered,
+  markHandedOver,
+  markShipped,
+  payoutSetupLink,
+  refreshPayoutStatus,
+  reportProblem,
+  skipDisputeWindow,
+  startCheckout,
+} from "@/lib/payments";
+import {
   acceptListing,
   backOut,
   confirmDeal,
   DealError,
+  getDealForUser,
   sendMessage,
   undoConfirm,
 } from "@/lib/deals";
@@ -142,4 +155,95 @@ export async function undoConfirmAction(_prev: FormState, form: FormData) {
 
 export async function backOutAction(_prev: FormState, form: FormData) {
   return dealStep(form, backOut);
+}
+
+// ---------------------------------------------------------------------------
+// Payments
+// ---------------------------------------------------------------------------
+
+async function siteOrigin() {
+  const h = await headers();
+  const host = h.get("x-forwarded-host") ?? h.get("host");
+  const proto = h.get("x-forwarded-proto") ?? (host?.startsWith("localhost") ? "http" : "https");
+  return process.env.BETTER_AUTH_URL ?? `${proto}://${host}`;
+}
+
+export async function setUpPayoutsAction() {
+  const me = await requireUser("/payouts");
+  redirect(await payoutSetupLink(me.id, await siteOrigin()));
+}
+
+export async function refreshPayoutsAction() {
+  const me = await requireUser("/payouts");
+  await refreshPayoutStatus(me.id);
+  revalidatePath("/payouts");
+}
+
+export async function payAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  const me = await requireUser(`/deals/${dealId}`);
+  let url: string;
+  try {
+    url = await startCheckout(dealId, me.id, await siteOrigin());
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message };
+    throw e;
+  }
+  redirect(url);
+}
+
+const shippedInput = z.object({
+  carrier: z.enum(["USPS", "UPS", "FedEx", "DHL"], { error: "Pick the carrier." }),
+  trackingNumber: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9]{8,40}$/, "Enter the tracking number (letters and numbers only)."),
+});
+
+export async function markShippedAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const parsed = shippedInput.safeParse({ carrier: form.get("carrier"), trackingNumber: form.get("trackingNumber") });
+  if (!parsed.success) return { error: parsed.error.issues[0].message, values: formValues(form) };
+  return dealStep(form, (dealId, userId) =>
+    markShipped(dealId, userId, parsed.data.carrier, parsed.data.trackingNumber.toUpperCase()),
+  );
+}
+
+export async function handOverAction(_prev: FormState, form: FormData) {
+  return dealStep(form, markHandedOver);
+}
+
+export async function confirmReceiptAction(_prev: FormState, form: FormData) {
+  return dealStep(form, confirmReceipt);
+}
+
+export async function reportProblemAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const reason = String(form.get("reason") ?? "").trim();
+  if (reason.length < 10) return { error: "Tell us what's wrong in a sentence or two." };
+  if (reason.length > 1000) return { error: "Keep it under 1,000 characters." };
+  return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason));
+}
+
+export async function cancelUnshippedAction(_prev: FormState, form: FormData) {
+  return dealStep(form, cancelUnshipped);
+}
+
+/** Test-mode shortcuts so the whole flow can be tried without waiting on a carrier or 3 days. */
+function testToolsOn() {
+  return process.env.YABE_TEST_TOOLS === "true";
+}
+
+export async function testDeliverAction(_prev: FormState, form: FormData) {
+  if (!testToolsOn()) return { error: "Test tools are off." };
+  return dealStep(form, async (dealId, userId) => {
+    if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
+    await markDelivered(dealId);
+  });
+}
+
+export async function testSkipWindowAction(_prev: FormState, form: FormData) {
+  if (!testToolsOn()) return { error: "Test tools are off." };
+  return dealStep(form, async (dealId, userId) => {
+    if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
+    await skipDisputeWindow(dealId);
+  });
 }

@@ -48,6 +48,9 @@ export const HIGH_VALUE_CENTS = 500_00;
 /** Days the buyer has to report a problem after delivery, and before the automatic payout. */
 export const DISPUTE_WINDOW_DAYS = 3;
 
+/** DEFAULT: business days the seller has to ship (or hand over) after the buyer pays. */
+export const SHIP_WITHIN_BUSINESS_DAYS = 3;
+
 /** Listing prices are whole dollars between $1 and $50,000. */
 export const MIN_PRICE_CENTS = 1_00;
 export const MAX_PRICE_CENTS = 50_000_00;

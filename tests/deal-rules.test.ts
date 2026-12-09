@@ -16,6 +16,10 @@ const talking: DealFacts = {
   buyerConfirmed: false,
   sellerConfirmed: false,
   sellerSentPhoto: false,
+  sellerPayoutsReady: true,
+  category: "Sneakers",
+  paidAt: null,
+  deliveredAt: null,
 };
 
 describe("deal rules", () => {
@@ -61,5 +65,22 @@ describe("deal rules", () => {
     expect(currentStep({ ...talking, sellerConfirmed: true })).toBe(1);
     expect(currentStep({ ...talking, stage: "confirmed" })).toBe(2);
     expect(currentStep({ ...talking, stage: "cancelled" })).toBe(-1);
+  });
+});
+
+describe("deadlines", () => {
+  it("counts business days for the ship deadline", async () => {
+    const { addBusinessDays } = await import("@/lib/deal-rules");
+    // Thursday Dec 10 2026 + 3 business days = Tuesday Dec 15.
+    expect(addBusinessDays(new Date("2026-12-10T12:00:00Z"), 3).toISOString().slice(0, 10)).toBe("2026-12-15");
+  });
+
+  it("closes the problem window 3 days after delivery", async () => {
+    const { canReportProblem, autoReleaseDue } = await import("@/lib/deal-rules");
+    const deliveredAt = new Date("2026-12-10T12:00:00Z");
+    const d = { ...talking, stage: "delivered" as const, deliveredAt };
+    expect(canReportProblem(d, "buyer", new Date("2026-12-13T11:00:00Z")).ok).toBe(true);
+    expect(canReportProblem(d, "buyer", new Date("2026-12-13T13:00:00Z")).ok).toBe(false);
+    expect(autoReleaseDue(d, new Date("2026-12-13T13:00:00Z"))).toBe(true);
   });
 });

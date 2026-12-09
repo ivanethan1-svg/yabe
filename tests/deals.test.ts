@@ -30,10 +30,10 @@ const status = async (id: string) =>
   (await db.select({ s: listing.status }).from(listing).where(eq(listing.id, id)))[0].s;
 
 beforeEach(async () => {
-  await db.execute(sql`truncate table "message", "deal", "listing", "user" cascade`);
+  await db.execute(sql`truncate table "dispute", "payment", "message", "deal", "listing", "user" cascade`);
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
-    { id: "jordan", name: "Jordan", email: "jordan@example.com" },
+    { id: "jordan", name: "Jordan", email: "jordan@example.com", payoutsEnabled: true },
     { id: "sam", name: "Sam", email: "sam@example.com" },
   ]);
 });
@@ -86,6 +86,11 @@ describe("deals", () => {
     expect(d?.stage).toBe("confirmed");
     await expect(backOut(dealId, "maya")).rejects.toThrow(DealError);
     await expect(undoConfirm(dealId, "jordan")).rejects.toThrow(DealError);
+  });
+
+  it("the seller must set up payouts before confirming", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "sam");
+    await expect(confirmDeal(dealId, "sam")).rejects.toThrow(/payouts/);
   });
 
   it("over $500 the seller must send a photo before confirming", async () => {

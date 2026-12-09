@@ -15,7 +15,7 @@ import {
 } from "./deal-rules";
 import { formatMoney } from "./money";
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** A rule was broken. The message is safe to show to the person. */
 export class DealError extends Error {}
@@ -38,6 +38,13 @@ export type DealView = {
   buyerConfirmed: boolean;
   sellerConfirmed: boolean;
   sellerSentPhoto: boolean;
+  sellerPayoutsReady: boolean;
+  shippingCents: number;
+  paidAt: Date | null;
+  shippedAt: Date | null;
+  carrier: string | null;
+  trackingNumber: string | null;
+  deliveredAt: Date | null;
   updatedAt: Date;
   role: Role;
 };
@@ -56,6 +63,13 @@ const dealColumns = {
   sellerName: sellerUser.name,
   buyerConfirmedAt: deal.buyerConfirmedAt,
   sellerConfirmedAt: deal.sellerConfirmedAt,
+  sellerPayoutsReady: sellerUser.payoutsEnabled,
+  shippingCents: deal.shippingCents,
+  paidAt: deal.paidAt,
+  shippedAt: deal.shippedAt,
+  carrier: deal.carrier,
+  trackingNumber: deal.trackingNumber,
+  deliveredAt: deal.deliveredAt,
   updatedAt: deal.updatedAt,
   sellerSentPhoto: sql<boolean>`exists (
     select 1 from ${message}
@@ -148,13 +162,24 @@ export async function photoKeyForUser(messageId: string, userId: string) {
 // Changes. Each runs in a transaction and locks the rows it checks.
 // ---------------------------------------------------------------------------
 
-const note = (tx: Tx, dealId: string, body: string) =>
+export const note = (tx: Tx, dealId: string, body: string) =>
   tx.insert(message).values({ dealId, senderId: null, body });
 
-async function lockDeal(tx: Tx, dealId: string, userId: string) {
+/**
+ * Lock a deal row for the rest of the transaction and gather the facts the rules need.
+ * Pass `userId` to also require that they are the buyer or seller.
+ */
+export async function lockDeal(tx: Tx, dealId: string, userId: string | null) {
   if (!isUuid(dealId)) throw new DealError("Deal not found.");
   const [d] = await tx.select().from(deal).where(eq(deal.id, dealId)).for("update");
-  if (!d || (d.buyerId !== userId && d.sellerId !== userId)) throw new DealError("Deal not found.");
+  if (!d || (userId !== null && d.buyerId !== userId && d.sellerId !== userId)) {
+    throw new DealError("Deal not found.");
+  }
+  const [extra] = await tx
+    .select({ category: listing.category, payoutsEnabled: user.payoutsEnabled })
+    .from(listing)
+    .innerJoin(user, eq(user.id, d.sellerId))
+    .where(eq(listing.id, d.listingId));
   const [{ sent }] = await tx
     .select({ sent: sql<boolean>`count(*) > 0` })
     .from(message)
@@ -165,17 +190,21 @@ async function lockDeal(tx: Tx, dealId: string, userId: string) {
     buyerConfirmed: d.buyerConfirmedAt !== null,
     sellerConfirmed: d.sellerConfirmedAt !== null,
     sellerSentPhoto: sent,
+    sellerPayoutsReady: extra.payoutsEnabled,
+    category: extra.category,
+    paidAt: d.paidAt,
+    deliveredAt: d.deliveredAt,
   };
   const role: Role = d.buyerId === userId ? "buyer" : "seller";
   return { d, facts, role };
 }
 
-async function nameOf(tx: Tx, userId: string) {
+export async function nameOf(tx: Tx, userId: string) {
   const [u] = await tx.select({ name: user.name }).from(user).where(eq(user.id, userId));
   return u?.name ?? "Someone";
 }
 
-function check(v: { ok: true } | { ok: false; reason: string }) {
+export function check(v: { ok: true } | { ok: false; reason: string }) {
   if (!v.ok) throw new DealError(v.reason);
 }
 

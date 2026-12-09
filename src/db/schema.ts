@@ -19,6 +19,10 @@ export const user = pgTable("user", {
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
   image: text("image"),
+  /** Stripe Express account that receives this person's payouts as a seller. */
+  stripeAccountId: text("stripe_account_id").unique(),
+  /** True once Stripe says the account can receive transfers. */
+  payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -157,6 +161,14 @@ export const deal = pgTable(
     buyerConfirmedAt: timestamp("buyer_confirmed_at"),
     sellerConfirmedAt: timestamp("seller_confirmed_at"),
     confirmedAt: timestamp("confirmed_at"),
+    /** Shipping the buyer pays, from Yabe's quote. 0 for local pickup. */
+    shippingCents: integer("shipping_cents").notNull().default(0),
+    paidAt: timestamp("paid_at"),
+    shippedAt: timestamp("shipped_at"),
+    carrier: text("carrier"),
+    trackingNumber: text("tracking_number"),
+    deliveredAt: timestamp("delivered_at"),
+    completedAt: timestamp("completed_at"),
     cancelledById: text("cancelled_by_id").references(() => user.id),
     cancelledAt: timestamp("cancelled_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -186,7 +198,67 @@ export const message = pgTable(
   (t) => [index("message_deal_created_idx").on(t.dealId, t.createdAt)],
 );
 
+// ---------------------------------------------------------------------------
+// Money: what the buyer paid, held until it's transferred to the seller
+// ---------------------------------------------------------------------------
+
+/**
+ * pending   – Stripe Checkout opened, not paid yet
+ * succeeded – the buyer paid; Yabe holds the money
+ * expired   – the checkout page timed out unpaid
+ * refunded  – the money went back to the buyer
+ */
+export const paymentStatus = pgEnum("payment_status", ["pending", "succeeded", "expired", "refunded"]);
+
+export const payment = pgTable(
+  "payment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    checkoutSessionId: text("checkout_session_id").notNull().unique(),
+    paymentIntentId: text("payment_intent_id"),
+    chargeId: text("charge_id"),
+    itemCents: integer("item_cents").notNull(),
+    shippingCents: integer("shipping_cents").notNull(),
+    protectionCents: integer("protection_cents").notNull(),
+    totalCents: integer("total_cents").notNull(),
+    status: paymentStatus("status").notNull().default("pending"),
+    /** Stripe transfer that paid the seller, once released. */
+    transferId: text("transfer_id"),
+    payoutCents: integer("payout_cents"),
+    refundId: text("refund_id"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("payment_deal_idx").on(t.dealId)],
+);
+
+export const disputeStatus = pgEnum("dispute_status", ["open", "resolved"]);
+
+export const dispute = pgTable(
+  "dispute",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    openedById: text("opened_by_id")
+      .notNull()
+      .references(() => user.id),
+    reason: text("reason").notNull(),
+    status: disputeStatus("status").notNull().default("open"),
+    /** Filled in by Yabe staff when they decide (admin page comes later). */
+    outcome: text("outcome"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at"),
+  },
+  (t) => [index("dispute_deal_idx").on(t.dealId)],
+);
+
 export type User = typeof user.$inferSelect;
+export type Payment = typeof payment.$inferSelect;
 export type Deal = typeof deal.$inferSelect;
 export type DealStage = (typeof dealStage.enumValues)[number];
 export type Message = typeof message.$inferSelect;

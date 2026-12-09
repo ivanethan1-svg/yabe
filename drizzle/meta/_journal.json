@@ -15,6 +15,13 @@
       "when": 1796857081676,
       "tag": "0001_deals_and_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796857495726,
+      "tag": "0002_payments",
+      "breakpoints": true
     }
   ]
 }
