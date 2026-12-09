@@ -1,0 +1,74 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { takeDownListing } from "@/app/actions";
+import { CategoryArt } from "@/components/category-art";
+import { ListingMeta, StatusTag } from "@/components/listing-card";
+import { getListing } from "@/lib/listings";
+import { formatMoney, sellerFee, sellerPayout } from "@/lib/money";
+import { isHighValue, isPickupOnly } from "@/lib/rules";
+import { getCurrentUser } from "@/lib/session";
+
+export async function generateMetadata({ params }: PageProps<"/listings/[id]">): Promise<Metadata> {
+  const l = await getListing((await params).id);
+  return { title: l ? `Wanted: ${l.title}` : "Listing not found" };
+}
+
+export default async function ListingPage({ params, searchParams }: PageProps<"/listings/[id]">) {
+  const [{ id }, { posted }] = await Promise.all([params, searchParams]);
+  const [l, me] = await Promise.all([getListing(id), getCurrentUser()]);
+  if (!l) notFound();
+  const mine = me?.id === l.buyerId;
+
+  return (
+    <>
+      {posted && mine && <p className="banner" role="status">Your listing is live on the wanted board.</p>}
+      <Link href="/" className="who">← Wanted board</Link>
+      <div className="detail" style={{ marginTop: 14 }}>
+        <div className="art">
+          <CategoryArt category={l.category} />
+          <div className="price">{formatMoney(l.priceCents)}</div>
+        </div>
+        <section className="panel">
+          <StatusTag status={l.status} />
+          <h1 style={{ fontSize: 32 }}>{l.title}</h1>
+          <ListingMeta l={l} />
+          <p className="note">{l.details ?? "No extra details."}</p>
+          <div className="who">
+            Wanted by <b>{l.buyerName}</b> · ships to ZIP {l.shipToZip} · posted{" "}
+            {l.createdAt.toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+          </div>
+
+          {mine ? (
+            l.status === "open" ? (
+              <form action={takeDownListing}>
+                <input type="hidden" name="id" value={l.id} />
+                <button className="btn ghost wide">Take down this listing</button>
+              </form>
+            ) : null
+          ) : l.status === "open" ? (
+            <>
+              <button className="btn wide" disabled>Accept at {formatMoney(l.priceCents)}</button>
+              <p className="who" style={{ margin: 0 }}>
+                Accepting and chatting with the buyer arrive in the next update.
+                {" "}If you sell at this price you get {formatMoney(sellerPayout(l.priceCents))} after the{" "}
+                {formatMoney(sellerFee(l.priceCents))} Yabe fee (8%).
+              </p>
+            </>
+          ) : (
+            <button className="btn wide" disabled>
+              {l.status === "talking" ? "Another seller is talking" : "No longer available"}
+            </button>
+          )}
+
+          {isPickupOnly(l.category) && (
+            <p className="who" style={{ margin: 0 }}>Furniture is local pickup only. Meet the buyer near {l.shipToZip}.</p>
+          )}
+          {isHighValue(l.priceCents) && (
+            <p className="who" style={{ margin: 0 }}>Over $500: the seller sends photos first, and delivery needs a signature.</p>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
