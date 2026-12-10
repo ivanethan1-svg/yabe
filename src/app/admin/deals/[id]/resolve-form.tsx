@@ -63,7 +63,7 @@ export function ResolveForm({ dealId, payout, refund, buyerAtFaultRefund, faultF
           <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="seller" required defaultChecked={v.returnPaidBy === "seller"} style={radio} />
-              <span>Seller at fault: Yabe covers the label, {buyerName} gets all {refund} back, and {sellerName} owes a {faultFee} cancellation fee.</span>
+              <span>Seller at fault: Yabe covers the label, {buyerName} gets all {refund} back, and {sellerName} owes a cancellation fee of at least {faultFee} (Yabe&apos;s labels and card fee if more).</span>
             </label>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="buyer" required defaultChecked={v.returnPaidBy === "buyer"} style={radio} />
@@ -89,7 +89,7 @@ export function ResolveForm({ dealId, payout, refund, buyerAtFaultRefund, faultF
           <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
             <label style={row}>
               <input type="radio" name="sellerAtFault" value="yes" required defaultChecked={v.sellerAtFault === "yes"} style={radio} />
-              <span>Seller at fault (not as described, never sent): {sellerName} owes a {faultFee} cancellation fee.</span>
+              <span>Seller at fault (not as described, never sent): {sellerName} owes a cancellation fee of at least {faultFee} (Yabe&apos;s labels and card fee if more).</span>
             </label>
             <label style={row}>
               <input type="radio" name="sellerAtFault" value="no" required defaultChecked={v.sellerAtFault === "no"} style={radio} />

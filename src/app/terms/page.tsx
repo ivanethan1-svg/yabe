@@ -4,6 +4,7 @@ import { formatMoney } from "@/lib/money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
   BANNED_ITEMS,
+  BUYER_PROTECTION_FIXED_CENTS,
   BUYER_PROTECTION_RATE,
   DISPUTE_WINDOW_DAYS,
   HIGH_VALUE_CENTS,
@@ -95,12 +96,13 @@ export default function TermsPage() {
         <li>
           <b>Cancellation fee:</b> if a deal falls through because of the seller (for example, the item wasn&apos;t
           shipped in time or wasn&apos;t as described), the seller owes {pct(SELLER_FAULT_FEE_RATE)} of the item price,
-          at most {formatMoney(SELLER_FAULT_FEE_MAX_CENTS)}. Yabe takes it out of the seller&apos;s next payouts. Yabe
+          at most {formatMoney(SELLER_FAULT_FEE_MAX_CENTS)}, or what the deal cost Yabe if that is more (the shipping
+          labels Yabe bought and the card processing fee our payment processor keeps). Yabe takes it out of the seller&apos;s next payouts. Yabe
           may waive it, for example when a carrier lost the package.
         </li>
         <li>
-          <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price, paid by the buyer at
-          checkout.
+          <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price plus{" "}
+          {formatMoney(BUYER_PROTECTION_FIXED_CENTS)}, paid by the buyer at checkout.
         </li>
         <li>
           <b>Shipping:</b> the buyer pays Yabe&apos;s shipping quote, shown before the buyer confirms. It is the
