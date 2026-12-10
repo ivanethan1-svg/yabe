@@ -41,7 +41,7 @@ export default function PrivacyPage() {
         <li>To run the marketplace: show listings, connect buyers and sellers, take payments and pay sellers.</li>
         <li>To buy shipping labels and track deliveries.</li>
         <li>To email you about your account and deals (for example, confirming your email, a new offer, a payment, a shipment or a payout).</li>
-        <li>To review reported problems: Yabe staff may read a deal&apos;s chat and photos to settle a dispute.</li>
+        <li>To review reported problems: Yabe staff may read a deal&apos;s chat and photos to settle a dispute or answer a card chargeback.</li>
         <li>To keep Yabe safe, prevent fraud, enforce our terms, and meet legal and tax duties.</li>
       </ul>
 

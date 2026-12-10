@@ -58,6 +58,27 @@ export const DISPUTE_WINDOW_DAYS = 3;
 /** DEFAULT: business days the seller has to ship (or hand over) after the buyer pays. */
 export const SHIP_WITHIN_BUSINESS_DAYS = 3;
 
+/** Hours the buyer has to pay once both sides confirm. After that the deal is cancelled (Ethan, Dec 10). */
+export const PAY_WITHIN_HOURS = 48;
+
+/**
+ * Business days after payment when Yabe refunds the buyer automatically if the
+ * seller still hasn't shipped or handed it over and nobody acted (Ethan, Dec 10).
+ */
+export const AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS = 5;
+
+/** Days after the seller marks a local pickup handed over before it counts as picked up (Ethan, Dec 10). */
+export const PICKUP_AUTO_CONFIRM_DAYS = 3;
+
+/** Days in transit with no delivery before staff are asked to look into it (Ethan, Dec 10). */
+export const LOST_PACKAGE_DAYS = 14;
+
+/** Deals a seller can have going at once, before shipping (Ethan, Dec 10). */
+export const MAX_OPEN_DEALS_PER_SELLER = 10;
+
+/** Failed payout attempts before staff are emailed. */
+export const PAYOUT_FAILURES_BEFORE_ALERT = 2;
+
 /** Listing prices and counter-offers are whole dollars between $1 and $10,000 (Ethan, Dec 2026). */
 export const MIN_PRICE_CENTS = 1_00;
 export const MAX_PRICE_CENTS = 10_000_00;

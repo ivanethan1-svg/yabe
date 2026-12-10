@@ -46,8 +46,10 @@ const fakeStripe = {
             address: { line1: "1 W Elm St", city: "Chicago", state: "IL", postal_code: "60610", country: "US" },
           },
         },
+        customer_details: { phone: "+1 (312) 555-0199" },
         payment_intent: { id: `pi_for_${id}`, latest_charge: `ch_for_${id}` },
       })),
+      expire: record("sessions.expire", (id) => ({ id, status: "expired" })),
     },
   },
   refunds: { create: record("refunds.create", () => ({ id: "re_1" })) },
@@ -295,7 +297,7 @@ describe("shipping", () => {
     expect(d).toMatchObject({ stage: "shipped", carrier: "USPS", trackingNumber: "9400100000000000000001" });
     const [j] = await db.select().from(user).where(eq(user.id, "jordan"));
     expect(j.shipFrom?.zip).toBe("60201");
-    expect(await payments.labelLinkForSeller(dealId, "maya")).toBeNull(); // buyer can't fetch the label
+    expect(await payments.labelLinkFor(dealId, "maya")).toBeNull(); // buyer can't fetch the label
 
     await payments.onTrackingUpdate("9400100000000000000001");
     expect(await stage(dealId)).toBe("shipped");
@@ -364,19 +366,19 @@ describe("staff settle a reported problem", () => {
 
   it("pays the seller when staff decide for them", async () => {
     const { dealId } = await disputedDeal();
-    await payments.resolveDispute(dealId, "staff", "seller", "The scuff shows in the seller's photos before shipping.");
+    await payments.resolveDispute(dealId, "staff", { kind: "seller" }, "The scuff shows in the seller's photos before shipping.");
     expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 92_00, destination: "acct_jordan" });
     expect(await stage(dealId)).toBe("completed");
     const [x] = await db.select().from(dispute).where(eq(dispute.dealId, dealId));
     expect(x).toMatchObject({ status: "resolved", decision: "seller", resolvedById: "staff" });
     expect((await getMessages(dealId)).at(-1)?.body).toContain("decided for the seller");
     // Settled once only.
-    await expect(payments.resolveDispute(dealId, "staff", "buyer", "Changed my mind about it.")).rejects.toThrow(/no open problem/);
+    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "Changed my mind about it.")).rejects.toThrow(/no open problem/);
   });
 
   it("refunds everything the buyer paid when staff decide for them", async () => {
     const { dealId, listingId } = await disputedDeal();
-    await payments.resolveDispute(dealId, "staff", "buyer", "The seller's photos didn't show the scuff.");
+    await payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "The seller's photos didn't show the scuff.");
     expect(called("refunds.create")[0].args[0]).toMatchObject({ payment_intent: expect.stringMatching(/^pi_for_/) });
     expect(called("transfers.create")).toHaveLength(0);
     expect(await stage(dealId)).toBe("refunded");
@@ -391,7 +393,7 @@ describe("staff settle a reported problem", () => {
 
   it("can't settle a deal with no reported problem", async () => {
     const { dealId } = await paidDeal();
-    await expect(payments.resolveDispute(dealId, "staff", "buyer", "No problem was reported here.")).rejects.toThrow(/no open problem/);
+    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "No problem was reported here.")).rejects.toThrow(/no open problem/);
   });
 });
 
@@ -406,7 +408,7 @@ describe("emails", () => {
       await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
       await payments.markDelivered(dealId);
       await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
-      await payments.resolveDispute(dealId, "staff", "seller", "The scuff shows in the seller's photos.");
+      await payments.resolveDispute(dealId, "staff", { kind: "seller" }, "The scuff shows in the seller's photos.");
     } finally {
       delete process.env.ADMIN_EMAILS;
     }
@@ -483,5 +485,238 @@ describe("emails", () => {
     const { html } = renderEmail({ to: "a@b.c", subject: "s", body: 'Maya wrote: "<script>x</script>"' });
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Nothing stays stuck (the daily job), and staff tools
+// ---------------------------------------------------------------------------
+
+const DAY = 86_400_000;
+const later = (days: number) => new Date(Date.now() + days * DAY);
+const adminSubjects = async () =>
+  (await db.select().from(emailOutbox).where(eq(emailOutbox.to, "staff@yabe.test"))).map((e) => e.subject);
+
+describe("the daily job", () => {
+  it("cancels a deal the buyer didn't pay within 48 hours, and closes their checkout page", async () => {
+    const { dealId, listingId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    expect((await payments.cancelUnpaidDeals(later(1))).done).toHaveLength(0);
+    expect((await payments.cancelUnpaidDeals(later(2.1))).done).toEqual([dealId]);
+    expect(await stage(dealId)).toBe("cancelled");
+    expect(called("sessions.expire")).toHaveLength(1);
+    const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
+    expect(l.status).toBe("open");
+    // If the buyer somehow pays the old page anyway, it's refunded.
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    await db.update(payment).set({ status: "pending" }).where(eq(payment.id, p.id));
+    await payments.onCheckoutCompleted(p.checkoutSessionId);
+    expect(called("refunds.create")).toHaveLength(1);
+  });
+
+  it("refunds the buyer when nothing ships within 5 business days", async () => {
+    const { dealId, listingId } = await paidDeal();
+    expect((await payments.refundUnshippedDeals(later(4))).done).toHaveLength(0); // at most 4 business days
+    expect((await payments.refundUnshippedDeals(later(8))).done).toEqual([dealId]);
+    expect(await stage(dealId)).toBe("cancelled");
+    expect(called("refunds.create")[0].args[0]).toMatchObject({ payment_intent: expect.stringMatching(/^pi_for_/) });
+    const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
+    expect(l.status).toBe("open");
+  });
+
+  it("counts a local pickup as picked up 3 days after the hand-over if the buyer does nothing", async () => {
+    const { dealId } = await paidDeal("Furniture");
+    await payments.markHandedOver(dealId, "jordan");
+    expect((await payments.autoConfirmPickups(later(2))).done).toHaveLength(0);
+    expect((await payments.autoConfirmPickups(later(3.1))).done).toEqual([dealId]);
+    expect(await stage(dealId)).toBe("delivered");
+    // The buyer still gets the full 3-day problem window from now.
+    expect(await payments.releaseDuePayouts(later(3.1))).toEqual({ released: 0, failed: [] });
+  });
+
+  it("re-checks tracking in case Shippo's message was missed, and flags lost packages once", async () => {
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    shippoOn = true;
+    try {
+      const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201", phone: "3125550100" };
+      const first = await paidDeal();
+      await payments.buyYabeLabel(first.dealId, "jordan", from);
+      carrierStatus = "DELIVERED";
+      expect((await payments.recheckShipments()).delivered.done).toEqual([first.dealId]);
+      expect(await stage(first.dealId)).toBe("delivered");
+
+      carrierStatus = "TRANSIT";
+      buyLabel.mockResolvedValueOnce({
+        transactionId: "shippo_tx_2", carrier: "USPS", service: "Ground Advantage",
+        trackingNumber: "9400100000000000000002", trackingUrl: null, labelUrl: "x", costCents: 8_40,
+      });
+      const second = await paidDeal();
+      await payments.buyYabeLabel(second.dealId, "jordan", from);
+      expect((await payments.recheckShipments(later(10))).flagged.done).toHaveLength(0);
+      expect((await payments.recheckShipments(later(15))).flagged.done).toEqual([second.dealId]);
+      expect((await payments.recheckShipments(later(16))).flagged.done).toHaveLength(0); // once only
+      expect(await adminSubjects()).toEqual(["A package may be lost"]);
+    } finally {
+      shippoOn = false;
+      carrierStatus = "TRANSIT";
+      delete process.env.ADMIN_EMAILS;
+    }
+  });
+
+  it("emails staff when a payout fails twice, and keeps retrying", async () => {
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      const { dealId } = await paidDeal();
+      await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+      await payments.markDelivered(dealId);
+      fakeStripe.transfers.create.mockRejectedValueOnce(new Error("Account restricted")).mockRejectedValueOnce(new Error("Account restricted"));
+      expect((await payments.releaseDuePayouts(later(4))).failed).toEqual([dealId]);
+      expect(await adminSubjects()).toEqual([]);
+      expect((await payments.releaseDuePayouts(later(5))).failed).toEqual([dealId]);
+      expect(await adminSubjects()).toEqual(["A seller payout keeps failing"]);
+      expect((await payments.releaseDuePayouts(later(6))).released).toBe(1);
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+  });
+
+  it("runs everything in one go", async () => {
+    const r = await payments.runDailyJobs();
+    expect(r).toMatchObject({ cancelledUnpaid: 0, refundedUnshipped: 0, released: 0, failed: [] });
+  });
+});
+
+describe("settling problems: partial refunds and returns", () => {
+  const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201", phone: "3125550100" };
+  async function disputedWithLabel() {
+    shippoOn = true;
+    const ids = await paidDeal();
+    await payments.buyYabeLabel(ids.dealId, "jordan", from);
+    await payments.markDelivered(ids.dealId);
+    await payments.reportProblem(ids.dealId, "maya", "The left shoe has a big scuff.");
+    calls.length = 0;
+    return ids;
+  }
+
+  it("a partial refund pays the seller on the lower price", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
+    await expect(
+      payments.resolveDispute(dealId, "staff", { kind: "partial", refundCents: 100_00 }, "Too much for a partial refund."),
+    ).rejects.toThrow(/less than/);
+    await payments.resolveDispute(dealId, "staff", { kind: "partial", refundCents: 20_00 }, "Small scuff: $20 back, keep them.");
+    expect(called("refunds.create").at(-1)!.args[0]).toMatchObject({ amount: 20_00 });
+    expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 73_60 }); // ($100 - $20) - 8%
+    expect(await stage(dealId)).toBe("completed");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(p).toMatchObject({ status: "succeeded", refundedCents: 20_00, payoutCents: 73_60 });
+    const [x] = await db.select().from(dispute).where(eq(dispute.dealId, dealId));
+    expect(x).toMatchObject({ decision: "partial", refundCents: 20_00 });
+  });
+
+  it("a return sends the buyer a label and refunds them once it's back (buyer pays the label)", async () => {
+    try {
+      const { dealId } = await disputedWithLabel();
+      buyLabel.mockResolvedValueOnce({
+        transactionId: "shippo_tx_return", carrier: "USPS", service: "Ground Advantage",
+        trackingNumber: "9400100000000000000099", trackingUrl: null, labelUrl: "x", costCents: 7_50,
+      });
+      await payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "buyer" }, "Wrong size sent back at buyer's cost.");
+      const opts = buyLabel.mock.calls.at(-1)![0] as { from: { zip: string; phone: string }; to: { zip: string } };
+      expect(opts.from).toMatchObject({ zip: "60610", phone: "3125550199" }); // from the buyer
+      expect(opts.to.zip).toBe("60201"); // back to the seller
+      expect(await stage(dealId)).toBe("returning");
+      expect(await payments.labelLinkFor(dealId, "maya")).toBe("https://shippo.test/label.pdf");
+      expect(called("refunds.create")).toHaveLength(0); // not until it's back
+
+      carrierStatus = "DELIVERED";
+      await payments.onTrackingUpdate("9400100000000000000099");
+      expect(await stage(dealId)).toBe("refunded");
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 115_00 - 7_50 });
+      expect(called("transfers.create")).toHaveLength(0);
+    } finally {
+      shippoOn = false;
+      carrierStatus = "TRANSIT";
+    }
+  });
+
+  it("a return the seller caused is refunded in full", async () => {
+    try {
+      const { dealId } = await disputedWithLabel();
+      buyLabel.mockResolvedValueOnce({
+        transactionId: "shippo_tx_return2", carrier: "USPS", service: "Ground Advantage",
+        trackingNumber: "9400100000000000000098", trackingUrl: null, labelUrl: "x", costCents: 7_50,
+      });
+      await payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "seller" }, "Not as described; seller at fault.");
+      await payments.finishReturn(dealId);
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 115_00 });
+    } finally {
+      shippoOn = false;
+    }
+  });
+
+  it("staff can't settle a problem on their own deal", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
+    await expect(payments.resolveDispute(dealId, "jordan", { kind: "seller" }, "Paying myself, obviously.")).rejects.toThrow(/another staff member/);
+  });
+});
+
+describe("staff end a deal", () => {
+  it("cancels before payment and refunds after", async () => {
+    const before = await confirmedDeal();
+    await payments.staffCancelDeal(before.dealId, "staff", "Buyer asked us to cancel it.");
+    expect(await stage(before.dealId)).toBe("cancelled");
+    expect(called("refunds.create")).toHaveLength(0);
+
+    const after = await paidDeal();
+    await payments.markShipped(after.dealId, "jordan", "USPS", "9400111899223");
+    await payments.staffCancelDeal(after.dealId, "staff", "The package was lost in transit.");
+    expect(await stage(after.dealId)).toBe("refunded");
+    expect(called("refunds.create")).toHaveLength(1);
+    const [l] = await db.select().from(listing).where(eq(listing.id, after.listingId));
+    expect(l.status).toBe("closed");
+    await expect(payments.staffCancelDeal(after.dealId, "staff", "Again, just to be sure.")).rejects.toThrow(/already finished/);
+  });
+});
+
+describe("card chargebacks", () => {
+  it("holds the payout while the bank decides, and tells staff", async () => {
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      const { dealId, sessionId } = await paidDeal();
+      await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+      await payments.markDelivered(dealId);
+      const dispute = { charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}`, amount: 115_00, reason: "fraudulent", status: "needs_response" };
+      await payments.onChargebackOpened(dispute as never);
+      expect(await adminSubjects()).toEqual(["Chargeback on a Yabe deal"]);
+      expect(await payments.releaseDuePayouts(later(4))).toEqual({ released: 0, failed: [] });
+      await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow(/disputing/);
+      await payments.onChargebackClosed({ ...dispute, status: "won" } as never);
+      expect((await payments.releaseDuePayouts(later(4))).released).toBe(1);
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+  });
+});
+
+describe("suspending a member", () => {
+  it("signs them out, blocks sign-in and takes their listings down", async () => {
+    const admin = await import("@/lib/admin");
+    const { session } = await import("@/db/schema");
+    const l = await createListing("maya", base);
+    await db.insert(session).values({ id: "s1", token: "t1", userId: "maya", expiresAt: later(7) });
+    await admin.suspendMember("staff", "maya");
+    expect(await admin.suspendedEmail("MAYA@example.com")).toBe(true);
+    expect(await db.select().from(session).where(eq(session.userId, "maya"))).toHaveLength(0);
+    const [row] = await db.select().from(listing).where(eq(listing.id, l));
+    expect(row.status).toBe("closed");
+    await expect(admin.suspendMember("staff", "staff")).rejects.toThrow(/yourself/);
+    await admin.unsuspendMember("maya");
+    expect(await admin.suspendedEmail("maya@example.com")).toBe(false);
   });
 });

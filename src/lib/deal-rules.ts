@@ -1,5 +1,17 @@
 import type { DealStage } from "@/db/schema";
-import { DISPUTE_WINDOW_DAYS, MAX_PRICE_CENTS, MIN_PRICE_CENTS, isHighValue, isPickupOnly, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
+import {
+  AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
+  DISPUTE_WINDOW_DAYS,
+  isHighValue,
+  isPickupOnly,
+  LOST_PACKAGE_DAYS,
+  MAX_OPEN_DEALS_PER_SELLER,
+  MAX_PRICE_CENTS,
+  MIN_PRICE_CENTS,
+  PAY_WITHIN_HOURS,
+  PICKUP_AUTO_CONFIRM_DAYS,
+  SHIP_WITHIN_BUSINESS_DAYS,
+} from "./rules";
 import { formatMoney } from "./money";
 
 // Pure rules for what each side may do at each point in a deal.
@@ -27,10 +39,14 @@ export type Verdict = { ok: true } | { ok: false; reason: string };
 const ok: Verdict = { ok: true };
 const no = (reason: string): Verdict => ({ ok: false, reason });
 
-export function canAccept(l: { status: string; buyerId: string }, sellerId: string): Verdict {
+/** `openDeals`: how many deals this seller already has going that haven't shipped yet. */
+export function canAccept(l: { status: string; buyerId: string }, sellerId: string, openDeals = 0): Verdict {
   if (l.buyerId === sellerId) return no("You can't accept your own listing.");
   if (l.status === "talking") return no("Another seller is already talking with this buyer.");
   if (l.status !== "open") return no("This listing is no longer available.");
+  if (openDeals >= MAX_OPEN_DEALS_PER_SELLER) {
+    return no(`You have ${MAX_OPEN_DEALS_PER_SELLER} deals going already. Finish or back out of one before accepting another.`);
+  }
   return ok;
 }
 
@@ -157,10 +173,56 @@ export function canAnswerCounter(d: DealFacts, role: Role): Verdict {
   return ok;
 }
 
-/** Either side can back out until both have confirmed. */
+/** Either side can back out until the buyer has paid. */
 export function canBackOut(d: DealFacts): Verdict {
-  if (d.stage !== "talking") return no("Both sides confirmed, so backing out needs Yabe's help.");
+  if (d.stage !== "talking" && d.stage !== "confirmed") return no("The buyer already paid, so backing out needs Yabe's help.");
   return ok;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** When an unpaid confirmed deal is cancelled automatically. */
+export function payDeadline(confirmedAt: Date) {
+  return new Date(confirmedAt.getTime() + PAY_WITHIN_HOURS * 60 * 60 * 1000);
+}
+
+export function autoCancelUnpaidDue(d: { stage: DealStage; confirmedAt: Date | null }, now = new Date()) {
+  return d.stage === "confirmed" && d.confirmedAt !== null && now > payDeadline(d.confirmedAt);
+}
+
+/** When Yabe refunds the buyer on its own if the seller never shipped. */
+export function autoRefundDeadline(paidAt: Date) {
+  return addBusinessDays(paidAt, AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS);
+}
+
+export function autoRefundUnshippedDue(d: { stage: DealStage; paidAt: Date | null }, now = new Date()) {
+  return d.stage === "paid" && d.paidAt !== null && now > autoRefundDeadline(d.paidAt);
+}
+
+/** When a local pickup the seller marked handed over counts as picked up, if the buyer did nothing. */
+export function pickupAutoConfirmAt(handedOverAt: Date) {
+  return new Date(handedOverAt.getTime() + PICKUP_AUTO_CONFIRM_DAYS * DAY_MS);
+}
+
+export function pickupAutoConfirmDue(
+  d: { stage: DealStage; category: string; shippedAt: Date | null },
+  now = new Date(),
+) {
+  return d.stage === "shipped" && isPickupOnly(d.category) && d.shippedAt !== null && now > pickupAutoConfirmAt(d.shippedAt);
+}
+
+/** A shipped package that should have arrived by now: staff look into it. */
+export function lostPackageDue(
+  d: { stage: DealStage; category: string; shippedAt: Date | null; lostFlaggedAt: Date | null },
+  now = new Date(),
+) {
+  return (
+    d.stage === "shipped" &&
+    !isPickupOnly(d.category) &&
+    d.shippedAt !== null &&
+    d.lostFlaggedAt === null &&
+    now.getTime() > d.shippedAt.getTime() + LOST_PACKAGE_DAYS * DAY_MS
+  );
 }
 
 /** Yabe staff settle a reported problem: pay the seller, or refund the buyer. */
@@ -215,6 +277,7 @@ export function currentStep(d: Pick<DealFacts, "stage" | "buyerConfirmed" | "sel
       return 5;
     case "cancelled":
     case "refunded":
+    case "returning":
       return -1;
   }
 }
@@ -226,6 +289,7 @@ export const STAGE_LABEL: Record<DealStage, string> = {
   shipped: "In transit",
   delivered: "Delivered",
   disputed: "Problem reported",
+  returning: "Being returned",
   completed: "Complete",
   cancelled: "Cancelled",
   refunded: "Refunded",

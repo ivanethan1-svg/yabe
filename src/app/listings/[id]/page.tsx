@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { takeDownListing } from "@/app/actions";
+import { removeListingAction, takeDownListing } from "@/app/actions";
+import { StaffForm } from "@/app/admin/staff-form";
+import { isAdmin } from "@/lib/admin";
 import { AcceptForm } from "@/components/accept-form";
 import { db } from "@/db";
 import { user } from "@/db/schema";
@@ -83,6 +85,23 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
           )}
           {isHighValue(l.priceCents) && (
             <p className="who" style={{ margin: 0 }}>Over $500: the seller sends photos first, and delivery needs a signature.</p>
+          )}
+
+          {isAdmin(me) && !mine && (
+            <div className="panel" style={{ display: "grid", gap: 8 }}>
+              <b>Staff</b>
+              <Link href={`/admin/members/${l.buyerId}`} className="who">See {l.buyerName}&apos;s account</Link>
+              {l.status === "open" && (
+                <StaffForm
+                  action={removeListingAction}
+                  fields={{ listingId: l.id }}
+                  text={{ name: "reason", label: "Why it's coming down (emailed to the buyer)" }}
+                  label="Remove this listing"
+                  danger
+                  confirmText="Take this listing off the board?"
+                />
+              )}
+            </div>
           )}
         </section>
       </div>

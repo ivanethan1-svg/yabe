@@ -1,8 +1,8 @@
 import "server-only";
-import { and, asc, desc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { deal, listing, message, user, type Deal, type DealStage } from "@/db/schema";
+import { deal, listing, message, payment, user, type Deal, type DealStage } from "@/db/schema";
 import {
   canAccept,
   canAnswerCounter,
@@ -18,8 +18,9 @@ import {
 import { emailDealParty } from "./email";
 import { formatMoney } from "./money";
 import { allowAttempt } from "./rate-limit";
-import { isPickupOnly } from "./rules";
+import { isPickupOnly, PAY_WITHIN_HOURS } from "./rules";
 import { isLocal, requoteForPrice, shippingQuoteCents } from "./shipping-quote";
+import { getStripe } from "./stripe";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -227,7 +228,13 @@ export async function acceptListing(listingId: string, sellerId: string, shipFro
   return db.transaction(async (tx) => {
     const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
     if (!l) throw new DealError("Listing not found.");
-    check(canAccept(l, sellerId));
+    // Deals that haven't shipped yet. Locking the seller's row stops two accepts at once from both slipping under the cap.
+    await tx.select({ id: user.id }).from(user).where(eq(user.id, sellerId)).for("update");
+    const [{ open }] = await tx
+      .select({ open: sql<number>`count(*)::int` })
+      .from(deal)
+      .where(and(eq(deal.sellerId, sellerId), inArray(deal.stage, ["talking", "confirmed", "paid"])));
+    check(canAccept(l, sellerId, open));
     const pickup = isPickupOnly(l.category);
     if (pickup && !isLocal(shipFromZip, l.shipToZip)) {
       throw new DealError(`Furniture is local pickup only, and you're not near ZIP ${l.shipToZip}.`);
@@ -305,7 +312,9 @@ export async function confirmDeal(dealId: string, userId: string): Promise<Confi
       tx,
       d.id,
       `${name} confirmed the deal at ${formatMoney(d.priceCents)}.` +
-        (both ? " Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery." : ""),
+        (both
+          ? ` Both sides confirmed. Next, the buyer pays within ${PAY_WITHIN_HOURS} hours (or the deal is cancelled) and Yabe holds the money until delivery.`
+          : ""),
     );
     if (both) {
       await emailDealParty(
@@ -313,7 +322,7 @@ export async function confirmDeal(dealId: string, userId: string): Promise<Confi
         d.id,
         "buyer",
         "Deal confirmed: time to pay",
-        `You and the seller both confirmed at ${formatMoney(d.priceCents)}. Pay to lock it in. Yabe holds the money until you have the item.`,
+        `You and the seller both confirmed at ${formatMoney(d.priceCents)}. Pay within ${PAY_WITHIN_HOURS} hours to lock it in, or the deal is cancelled. Yabe holds the money until you have the item.`,
         "Pay now",
       );
     } else {
@@ -397,8 +406,33 @@ export async function undoConfirm(dealId: string, userId: string) {
   });
 }
 
-/** Either side backs out before both confirm. The listing goes back on the board. */
+/**
+ * Closes any Stripe checkout pages still open for a deal that was cancelled, so
+ * the buyer can't pay for it. If one gets paid anyway, the payment is refunded
+ * automatically (onCheckoutCompleted only accepts payment for a confirmed deal).
+ */
+export async function expireOpenCheckouts(dealId: string) {
+  const open = await db
+    .select({ id: payment.id, sessionId: payment.checkoutSessionId })
+    .from(payment)
+    .where(and(eq(payment.dealId, dealId), eq(payment.status, "pending")));
+  for (const p of open) {
+    try {
+      await getStripe().checkout.sessions.expire(p.sessionId);
+      await db.update(payment).set({ status: "expired", updatedAt: new Date() }).where(eq(payment.id, p.id));
+    } catch (e) {
+      console.error(`Couldn't expire checkout ${p.sessionId}`, e);
+    }
+  }
+}
+
+/** Either side backs out before the buyer pays. The listing goes back on the board. */
 export async function backOut(dealId: string, userId: string) {
+  await cancelBeforePayment(dealId, userId);
+  await expireOpenCheckouts(dealId);
+}
+
+async function cancelBeforePayment(dealId: string, userId: string) {
   await db.transaction(async (tx) => {
     const { d, facts } = await lockDeal(tx, dealId, userId);
     check(canBackOut(facts));

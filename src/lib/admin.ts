@@ -1,10 +1,11 @@
 import "server-only";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
-import { deal, dispute, listing, message, payment, shipment, user } from "@/db/schema";
-import { adminEmails } from "./email";
+import { deal, dispute, listing, message, payment, session, shipment, user } from "@/db/schema";
+import { adminEmails, queueEmail } from "./email";
+import { DealError } from "./deals";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
 
 // Yabe staff are the accounts whose email is listed in ADMIN_EMAILS (comma
@@ -71,8 +72,8 @@ export async function listDisputes(): Promise<{ open: DisputeRow[]; resolved: Di
 
 const isUuid = (id: string) => /^[0-9a-f-]{36}$/i.test(id);
 
-/** Everything staff need to decide a problem on one deal. */
-export async function getDisputeCase(dealId: string) {
+/** Everything staff need to look into one deal. */
+export async function getDealCase(dealId: string) {
   if (!isUuid(dealId)) return null;
   const [d] = await db
     .select({
@@ -85,6 +86,7 @@ export async function getDisputeCase(dealId: string) {
       buyerEmail: buyerUser.email,
       sellerName: sellerUser.name,
       sellerEmail: sellerUser.email,
+      listingStatus: listing.status,
     })
     .from(deal)
     .innerJoin(listing, eq(listing.id, deal.listingId))
@@ -104,14 +106,185 @@ export async function getDisputeCase(dealId: string) {
   return { ...d, disputes, payments, shipments };
 }
 
-/** Staff may see photos from any deal with a reported problem. */
+/**
+ * Staff read a deal's chat and photos only when there's a reason to: the buyer
+ * reported a problem, or their bank disputed the charge. Otherwise staff see
+ * the deal's facts (stage, money, tracking) but not the conversation.
+ */
+export async function chatOpenToStaff(dealId: string) {
+  const [row] = await db
+    .select({ id: deal.id })
+    .from(deal)
+    .where(
+      and(
+        eq(deal.id, dealId),
+        or(isNotNull(deal.chargeback), sql`exists (select 1 from ${dispute} where ${dispute.dealId} = ${deal.id})`),
+      ),
+    );
+  return Boolean(row);
+}
+
 export async function photoKeyForAdmin(messageId: string) {
   if (!isUuid(messageId)) return null;
+  const [row] = await db.select({ key: message.photoKey, dealId: message.dealId }).from(message).where(eq(message.id, messageId));
+  if (!row?.key || !(await chatOpenToStaff(row.dealId))) return null;
+  return row.key;
+}
+
+// ---------------------------------------------------------------------------
+// Looking things up
+// ---------------------------------------------------------------------------
+
+export type SearchResults = {
+  members: { id: string; name: string; email: string; suspended: boolean }[];
+  deals: { id: string; title: string; stage: string; priceCents: number; buyerName: string; sellerName: string }[];
+  listings: { id: string; title: string; status: string; priceCents: number; buyerName: string }[];
+};
+
+/** Finds members by name or email, and deals or listings by id or title. */
+export async function search(q: string): Promise<SearchResults> {
+  const term = q.trim();
+  if (term.length < 2) return { members: [], deals: [], listings: [] };
+  const like = `%${term.replace(/[%_\\]/g, "\\$&")}%`;
+  const byId = isUuid(term);
+  const [members, deals, listings] = await Promise.all([
+    db
+      .select({ id: user.id, name: user.name, email: user.email, suspendedAt: user.suspendedAt })
+      .from(user)
+      .where(or(ilike(user.email, like), ilike(user.name, like), eq(user.id, term)))
+      .limit(25),
+    db
+      .select({
+        id: deal.id,
+        title: listing.title,
+        stage: deal.stage,
+        priceCents: deal.priceCents,
+        buyerName: buyerUser.name,
+        sellerName: sellerUser.name,
+      })
+      .from(deal)
+      .innerJoin(listing, eq(listing.id, deal.listingId))
+      .innerJoin(buyerUser, eq(buyerUser.id, deal.buyerId))
+      .innerJoin(sellerUser, eq(sellerUser.id, deal.sellerId))
+      .where(byId ? or(eq(deal.id, term), eq(deal.listingId, term)) : ilike(listing.title, like))
+      .orderBy(desc(deal.updatedAt))
+      .limit(25),
+    db
+      .select({ id: listing.id, title: listing.title, status: listing.status, priceCents: listing.priceCents, buyerName: user.name })
+      .from(listing)
+      .innerJoin(user, eq(user.id, listing.buyerId))
+      .where(byId ? eq(listing.id, term) : ilike(listing.title, like))
+      .orderBy(desc(listing.createdAt))
+      .limit(25),
+  ]);
+  return {
+    members: members.map(({ suspendedAt, ...m }) => ({ ...m, suspended: suspendedAt !== null })),
+    deals,
+    listings,
+  };
+}
+
+/** Deals that need staff: open problems, chargebacks, lost packages, failing payouts. */
+export async function needsAttention() {
+  return db
+    .select({
+      id: deal.id,
+      title: listing.title,
+      stage: deal.stage,
+      priceCents: deal.priceCents,
+      chargeback: deal.chargeback,
+      lostFlaggedAt: deal.lostFlaggedAt,
+      payoutFailures: deal.payoutFailures,
+    })
+    .from(deal)
+    .innerJoin(listing, eq(listing.id, deal.listingId))
+    .where(
+      or(
+        eq(deal.chargeback, "open"),
+        and(isNotNull(deal.lostFlaggedAt), eq(deal.stage, "shipped")),
+        and(sql`${deal.payoutFailures} > 0`, eq(deal.stage, "delivered")),
+      ),
+    )
+    .orderBy(asc(deal.updatedAt));
+}
+
+export async function getMember(id: string) {
+  const [u] = await db.select().from(user).where(eq(user.id, id));
+  if (!u) return null;
+  const [listings, deals] = await Promise.all([
+    db.select().from(listing).where(eq(listing.buyerId, id)).orderBy(desc(listing.createdAt)).limit(100),
+    db
+      .select({ id: deal.id, title: listing.title, stage: deal.stage, priceCents: deal.priceCents, buyerId: deal.buyerId })
+      .from(deal)
+      .innerJoin(listing, eq(listing.id, deal.listingId))
+      .where(or(eq(deal.buyerId, id), eq(deal.sellerId, id)))
+      .orderBy(desc(deal.updatedAt))
+      .limit(100),
+  ]);
+  return { user: u, listings, deals };
+}
+
+// ---------------------------------------------------------------------------
+// Staff actions
+// ---------------------------------------------------------------------------
+
+/** Whether this email belongs to a suspended account (checked at sign-in). */
+export async function suspendedEmail(email: string) {
   const [row] = await db
-    .select({ key: message.photoKey })
-    .from(message)
-    .innerJoin(dispute, eq(dispute.dealId, message.dealId))
-    .where(eq(message.id, messageId))
-    .limit(1);
-  return row?.key ?? null;
+    .select({ at: user.suspendedAt })
+    .from(user)
+    .where(eq(sql`lower(${user.email})`, email.trim().toLowerCase()));
+  return Boolean(row?.at);
+}
+
+/**
+ * Suspends a member: signs them out everywhere, blocks sign-in and takes their
+ * open listings down. Deals already under way are left for staff to end one by one.
+ */
+export async function suspendMember(staffId: string, memberId: string) {
+  if (staffId === memberId) throw new DealError("You can't suspend yourself.");
+  await db.transaction(async (tx) => {
+    const [u] = await tx.select().from(user).where(eq(user.id, memberId)).for("update");
+    if (!u) throw new DealError("Member not found.");
+    if (u.emailVerified && adminEmails().includes(u.email.toLowerCase())) {
+      throw new DealError("Staff accounts can't be suspended here. Remove them from ADMIN_EMAILS first.");
+    }
+    const now = new Date();
+    await tx.update(user).set({ suspendedAt: now, updatedAt: now }).where(eq(user.id, memberId));
+    await tx.delete(session).where(eq(session.userId, memberId));
+    await tx
+      .update(listing)
+      .set({ status: "closed", updatedAt: now })
+      .where(and(eq(listing.buyerId, memberId), eq(listing.status, "open")));
+  });
+}
+
+export async function unsuspendMember(memberId: string) {
+  await db.update(user).set({ suspendedAt: null, updatedAt: new Date() }).where(eq(user.id, memberId));
+}
+
+/** Staff change a member's display name (members can't change their own). */
+export async function renameMember(memberId: string, name: string) {
+  const clean = name.trim();
+  if (clean.length < 2 || clean.length > 60) throw new DealError("Names are 2 to 60 characters.");
+  await db.update(user).set({ name: clean, updatedAt: new Date() }).where(eq(user.id, memberId));
+}
+
+/** Staff take a listing off the board, for example a banned item. The buyer is emailed why. */
+export async function removeListing(listingId: string, reason: string) {
+  if (!isUuid(listingId)) throw new DealError("Listing not found.");
+  await db.transaction(async (tx) => {
+    const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
+    if (!l) throw new DealError("Listing not found.");
+    if (l.status === "talking") throw new DealError("A seller is in a deal on this listing. End the deal first, which also takes the listing down.");
+    if (l.status !== "open") throw new DealError("This listing is already off the board.");
+    await tx.update(listing).set({ status: "closed", updatedAt: new Date() }).where(eq(listing.id, l.id));
+    const [buyer] = await tx.select({ email: user.email, name: user.name }).from(user).where(eq(user.id, l.buyerId));
+    await queueEmail(tx, {
+      to: buyer.email,
+      subject: `Yabe removed your listing · ${l.title}`,
+      body: `Hi ${buyer.name},\n\nYabe staff took your wanted listing "${l.title}" off the board.\n\n${reason}`,
+      link: { href: "/terms", label: "Read Yabe's rules" },
+    });
+  });
 }
