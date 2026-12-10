@@ -122,6 +122,38 @@ export async function buyLabel(opts: {
   };
 }
 
+const QUOTE_CARRIERS = ["USPS"];
+
+/**
+ * The cheapest rate for a parcel between two US ZIP codes, in cents, with
+ * signature confirmation when asked. Shippo can rate from ZIP codes alone,
+ * which is all Yabe knows when a seller accepts.
+ */
+export async function cheapestRateCents(opts: {
+  fromZip: string;
+  toZip: string;
+  parcel: { lb: number; inches: [number, number, number] };
+  signature: boolean;
+}): Promise<number> {
+  const [length, width, height] = opts.parcel.inches;
+  const shipment = await call<{ rates: Rate[] }>("/shipments/", {
+    method: "POST",
+    body: {
+      address_from: { zip: opts.fromZip, country: "US" },
+      address_to: { zip: opts.toZip, country: "US" },
+      parcels: [{ length, width, height, distance_unit: "in", weight: opts.parcel.lb, mass_unit: "lb" }],
+      extra: opts.signature ? { signature_confirmation: "STANDARD" } : {},
+      async: false,
+    },
+  });
+  // Quote from the carriers Yabe can actually buy labels from. Only USPS is
+  // switched on in Yabe's Shippo account today; add others here once activated.
+  const usable = shipment.rates.filter((r) => QUOTE_CARRIERS.includes(r.provider.toUpperCase()));
+  const amounts = (usable.length ? usable : shipment.rates).map((r) => Math.round(Number(r.amount) * 100)).filter((c) => c > 0);
+  if (amounts.length === 0) throw new LabelError("No carrier quoted a rate between these ZIP codes.");
+  return Math.min(...amounts);
+}
+
 /** Label download links expire, so fetch a fresh one each time. */
 export async function labelUrl(transactionId: string) {
   const tx = await call<Transaction>(`/transactions/${encodeURIComponent(transactionId)}`);

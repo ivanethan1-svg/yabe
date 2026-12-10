@@ -1,9 +1,11 @@
-import { isHighValue, SIGNATURE_FEE_CENTS, type Category } from "./rules";
+import { isHighValue, SHIPPING_CUSHION_RATE, SIGNATURE_FEE_CENTS, type Category } from "./rules";
 
-// Yabe's shipping estimate, charged to the buyer at checkout. Yabe then buys the
-// real label. If the label costs less, Yabe keeps the difference; if more, Yabe
-// absorbs it (unless the seller misdeclared the item). DEFAULT numbers, tune
-// them against real label costs once there is data.
+// Yabe's shipping quote, charged to the buyer at checkout. Yabe then buys the
+// real label. Normally the quote is the carrier's live rate plus a 5% cushion
+// (see shipping-live.ts). The table below is the fallback when the carrier
+// can't be reached, and gives each category its parcel size and weight.
+// If the label costs less, Yabe keeps the difference; if more, Yabe absorbs it
+// (unless the seller misdeclared the item).
 
 /** Package size and a base price per category, for a same-region shipment. */
 export const PARCELS: Record<Exclude<Category, "Furniture">, { baseCents: number; lb: number; inches: [number, number, number] }> = {
@@ -41,6 +43,11 @@ export function shippingQuoteCents(category: string, fromZip: string, toZip: str
   const regions = Math.abs(zipRegion(fromZip) - zipRegion(toZip));
   const postage = Math.round((parcel.baseCents * (1 + 0.25 * regions)) / 25) * 25; // to the nearest quarter
   return postage + signatureFeeCents(priceCents);
+}
+
+/** A live carrier rate plus Yabe's cushion, rounded up to the next quarter. */
+export function cushionedCents(rateCents: number) {
+  return Math.ceil((rateCents * (1 + SHIPPING_CUSHION_RATE)) / 25) * 25;
 }
 
 export function signatureFeeCents(priceCents: number) {

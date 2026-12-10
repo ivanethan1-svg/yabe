@@ -91,9 +91,10 @@ export default function TermsPage() {
           checkout.
         </li>
         <li>
-          <b>Shipping:</b> the buyer pays Yabe&apos;s shipping quote, shown before the buyer confirms. It is based on the
-          item&apos;s category and the distance between the seller and buyer, and includes a{" "}
-          {formatMoney(SIGNATURE_FEE_CENTS)} signature fee for items over {highValue}. Yabe provides the seller a
+          <b>Shipping:</b> the buyer pays Yabe&apos;s shipping quote, shown before the buyer confirms. It is the
+          carrier&apos;s rate for the item&apos;s category between the seller&apos;s and buyer&apos;s ZIP codes, plus a
+          small cushion, and includes signature confirmation (about {formatMoney(SIGNATURE_FEE_CENTS)}) for items over{" "}
+          {highValue}. Yabe ships within the United States only. Yabe provides the seller a
           prepaid label from this amount. If the seller misstates an item&apos;s weight or size and the carrier charges
           more, the seller pays the difference.
         </li>

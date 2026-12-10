@@ -38,6 +38,7 @@ import {
   PICKUP_AUTO_CONFIRM_DAYS,
   SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
+  SHIPS_TO_COUNTRIES,
 } from "./rules";
 import { PARCELS } from "./shipping-quote";
 import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
@@ -171,7 +172,7 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
       payment_intent_data: { transfer_group: d.id, metadata: { deal_id: d.id } },
       // The phone goes on shipping labels (USPS needs one for a return label from the buyer).
       ...(d.shippingCents > 0
-        ? { shipping_address_collection: { allowed_countries: ["US" as const] }, phone_number_collection: { enabled: true } }
+        ? { shipping_address_collection: { allowed_countries: [...SHIPS_TO_COUNTRIES] }, phone_number_collection: { enabled: true } }
         : {}),
       metadata: { deal_id: d.id },
       client_reference_id: d.id,

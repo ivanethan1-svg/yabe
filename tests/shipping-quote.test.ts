@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isLocal, requoteForPrice, shippingQuoteCents, zipRegion } from "@/lib/shipping-quote";
+import { cushionedCents, isLocal, requoteForPrice, shippingQuoteCents, zipRegion } from "@/lib/shipping-quote";
 
 describe("shipping quote", () => {
   it("prices by item and distance", () => {
@@ -28,5 +28,11 @@ describe("shipping quote", () => {
     expect([zipRegion("02134"), zipRegion("33101"), zipRegion("60614"), zipRegion("94110")]).toEqual([3, 2, 1, 0]);
     expect(isLocal("60614", "60657")).toBe(true);
     expect(isLocal("60614", "61801")).toBe(false);
+  });
+
+  it("adds Yabe's 5% cushion to a live rate, rounded up to the quarter", () => {
+    expect(cushionedCents(10_00)).toBe(10_50);
+    expect(cushionedCents(13_96)).toBe(14_75);
+    expect(cushionedCents(7_73)).toBe(8_25);
   });
 });

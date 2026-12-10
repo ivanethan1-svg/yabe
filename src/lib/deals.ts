@@ -19,7 +19,8 @@ import { emailDealParty } from "./email";
 import { formatMoney } from "./money";
 import { allowAttempt } from "./rate-limit";
 import { isPickupOnly, PAY_WITHIN_HOURS } from "./rules";
-import { isLocal, requoteForPrice, shippingQuoteCents } from "./shipping-quote";
+import { isLocal, requoteForPrice } from "./shipping-quote";
+import { shippingQuote } from "./shipping-live";
 import { getStripe } from "./stripe";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -225,6 +226,10 @@ export function check(v: { ok: true } | { ok: false; reason: string }) {
 export async function acceptListing(listingId: string, sellerId: string, shipFromZip: string): Promise<string> {
   if (!isUuid(listingId)) throw new DealError("Listing not found.");
   if (!/^\d{5}$/.test(shipFromZip)) throw new DealError("Enter the 5-digit ZIP code you'd ship from.");
+  // Ask the carrier before locking anything: the listing's price, category and ZIP never change.
+  const [found] = await db.select().from(listing).where(eq(listing.id, listingId));
+  if (!found) throw new DealError("Listing not found.");
+  const shippingCents = await shippingQuote(found.category, shipFromZip, found.shipToZip, found.priceCents);
   return db.transaction(async (tx) => {
     const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
     if (!l) throw new DealError("Listing not found.");
@@ -239,7 +244,6 @@ export async function acceptListing(listingId: string, sellerId: string, shipFro
     if (pickup && !isLocal(shipFromZip, l.shipToZip)) {
       throw new DealError(`Furniture is local pickup only, and you're not near ZIP ${l.shipToZip}.`);
     }
-    const shippingCents = shippingQuoteCents(l.category, shipFromZip, l.shipToZip, l.priceCents);
     await tx.update(listing).set({ status: "talking", updatedAt: new Date() }).where(eq(listing.id, l.id));
     const [d] = await tx
       .insert(deal)
