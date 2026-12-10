@@ -111,8 +111,10 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
 
 ## Put it online (Vercel + Neon)
 
-1. Import the GitHub repo as a Vercel project (framework: Next.js). `vercel.json` runs the database migrations
-   before each build and schedules the daily payout job.
+1. Import the GitHub repo as a Vercel project (framework: Next.js). `vercel.json` builds only the production
+   branch (previews are skipped: they would share the live database), runs the database migrations after a
+   successful build (`scripts/migrate.ts`), and schedules the daily payout job. See "Infrastructure rules" in
+   `AGENTS.md`.
 2. Add Neon from the Vercel Marketplace and connect it to the project. It sets `DATABASE_URL` (pooled, used by the
    app) and `DATABASE_URL_UNPOOLED` (direct, used for migrations). Yabe has its own sign-in, so Neon Auth can stay off.
 3. Add a Vercel Blob store (private) to the project for chat photos. It sets `BLOB_READ_WRITE_TOKEN`.

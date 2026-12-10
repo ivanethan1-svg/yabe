@@ -1,5 +1,6 @@
 import "server-only";
 import Stripe from "stripe";
+import { stripeIsLive } from "@/lib/mode";
 
 let client: Stripe | null = null;
 
@@ -7,7 +8,7 @@ let client: Stripe | null = null;
 export function getStripe(): Stripe {
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("STRIPE_SECRET_KEY is not set. Add your Stripe test key to .env.");
-  if (key.startsWith("sk_live_") && process.env.YABE_ALLOW_LIVE_PAYMENTS !== "true") {
+  if (stripeIsLive() && process.env.YABE_ALLOW_LIVE_PAYMENTS !== "true") {
     throw new Error("Refusing to use a live Stripe key. Yabe is in test mode.");
   }
   // The fetch-based client works everywhere Next.js runs, and honours proxy settings in development.

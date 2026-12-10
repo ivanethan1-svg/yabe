@@ -1,7 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
-import { flushEmails } from "@/lib/email";
+import { db } from "@/db";
+import { emailAdmins, flushEmails } from "@/lib/email";
 import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
+import { forgetOldAttempts } from "@/lib/rate-limit";
 import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
 
 /**
@@ -14,6 +16,9 @@ import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
  * Vercel Cron calls this once a day (see vercel.json) with CRON_SECRET as a bearer token.
  * It also sends any emails that failed to go out earlier.
  */
+// The most Vercel allows on the Hobby plan; the job normally takes seconds.
+export const maxDuration = 300;
+
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
   const given = req.headers.get("authorization") ?? "";
@@ -21,23 +26,46 @@ export async function GET(req: Request) {
   if (!secret || given.length !== expected.length || !timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
     return new Response("Unauthorized", { status: 401 });
   }
-  const result = await runDailyJobs();
-  await clearStalePending();
-  // Each money step runs even if another fails; a failure shows in the response and the logs.
+  // Each step runs even if another fails. A failure shows in the response and the logs, makes
+  // the run count as failed in Vercel, and is emailed to staff so a person hears about it.
+  const problems: string[] = [];
   const step = async <T,>(name: string, run: () => Promise<T>) => {
     try {
       return await run();
     } catch (e) {
       console.error(`Daily ${name} failed`, e);
-      return { error: e instanceof Error ? e.message : String(e) };
+      const message = e instanceof Error ? e.message : String(e);
+      problems.push(`${name}: ${message.slice(0, 300)}`);
+      return { error: message };
     }
   };
+  const result = await step("deal jobs", () => runDailyJobs());
+  if ("failed" in result && result.failed.length > 0) {
+    problems.push(`deal jobs: ${result.failed.length} deal(s) failed (${result.failed.slice(0, 10).join(", ")})`);
+  }
+  await step("stale post checks", () => clearStalePending());
   const bankPayout = await step("bank payout", () => payYabeShare());
   const books = await step("books check", async () => {
     const r = await syncStripe();
     await emailNewIssues(r.newIssues);
     return r;
   });
-  const emails = await flushEmails(200);
-  return Response.json({ ...result, bankPayout, books, emailsSent: emails.sent });
+  if (problems.length > 0) {
+    await step("problem email", () =>
+      db.transaction((tx) =>
+        emailAdmins(
+          tx,
+          "Yabe's daily job had a problem",
+          `The daily job (payouts, refunds, tracking, books) ran with problems:\n\n${problems.map((p) => `• ${p}`).join("\n\n")}\n\nIt tries again tomorrow. The details are in Vercel's logs (Logs, filter by /api/cron).`,
+          { href: "/admin", label: "Open the Staff page" },
+        ),
+      ),
+    );
+  }
+  await step("tidy-up", () => forgetOldAttempts());
+  const emails = await step("emails", () => flushEmails(200));
+  return Response.json(
+    { ok: problems.length === 0, problems, ...result, bankPayout, books, emailsSent: "sent" in emails ? emails.sent : 0 },
+    { status: problems.length === 0 ? 200 : 500 },
+  );
 }

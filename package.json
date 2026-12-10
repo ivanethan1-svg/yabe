@@ -2,6 +2,9 @@
   "name": "yabe",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "26.x"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -10,7 +13,8 @@
     "test": "vitest run",
     "typecheck": "next typegen && tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:check": "tsx scripts/check-migrations.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
