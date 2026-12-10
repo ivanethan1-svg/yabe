@@ -107,6 +107,8 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 {paid.refundedCents > 0 && <><span>Refunded</span><span>{formatMoney(paid.refundedCents)}</span></>}
                 <span>Seller {paid.transferId ? "got" : "would get"}</span>
                 <span>{formatMoney(paid.payoutCents ?? sellerPayout(d.priceCents))}</span>
+                {paid.sellerFeeCents != null && <><span>Yabe seller fee</span><span>{formatMoney(paid.sellerFeeCents)}</span></>}
+                {paid.stripeFeeCents != null && <><span>Stripe card fee</span><span>{formatMoney(paid.stripeFeeCents)}</span></>}
                 <span>Status</span>
                 <span>{paid.status === "refunded" ? "Refunded" : paid.transferId ? "Paid to seller" : "Held by Yabe"}</span>
               </div>
@@ -186,7 +188,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                           },
                           {
                             value: "seller",
-                            label: `The seller's: ${c.buyerName} gets everything back and ${c.sellerName} owes a ${formatMoney(sellerFaultFee(d.priceCents))} cancellation fee.`,
+                            label: `The seller's: ${c.buyerName} gets everything back and ${c.sellerName} owes a cancellation fee of at least ${formatMoney(sellerFaultFee(d.priceCents))} (more if Yabe's labels and card fee cost more).`,
                           },
                         ],
                       }

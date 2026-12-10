@@ -47,7 +47,7 @@ const fakeStripe = {
           },
         },
         customer_details: { phone: "+1 (312) 555-0199" },
-        payment_intent: { id: `pi_for_${id}`, latest_charge: `ch_for_${id}` },
+        payment_intent: { id: `pi_for_${id}`, latest_charge: { id: `ch_for_${id}`, balance_transaction: { fee: 3_65 } } },
       })),
       expire: record("sessions.expire", (id) => ({ id, status: "expired" })),
     },
@@ -155,23 +155,23 @@ describe("seller payouts setup", () => {
 });
 
 describe("buyer pays", () => {
-  it("charges price + 3% protection and holds it", async () => {
+  it("charges price + 3% + 50c protection and holds it", async () => {
     const { dealId } = await confirmedDeal();
     const url = await payments.startCheckout(dealId, "maya", "https://yabe.test");
     expect(url).toMatch(/^https:\/\/checkout\.stripe\.test/);
     const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
     // Item, shipping quote (sneakers within the region), 3% protection.
-    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_00]);
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_50]);
 
     await expect(payments.startCheckout(dealId, "jordan", "https://yabe.test")).rejects.toThrow(/Only the buyer/);
 
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
-    expect(p).toMatchObject({ totalCents: 115_00, status: "pending" });
+    expect(p).toMatchObject({ totalCents: 115_50, status: "pending" });
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.onCheckoutCompleted(p.checkoutSessionId); // webhooks can repeat
     expect(await stage(dealId)).toBe("paid");
     const [after] = await db.select().from(payment).where(eq(payment.id, p.id));
-    expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}` });
+    expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}`, stripeFeeCents: 3_65 });
     expect(called("transfers.create")).toHaveLength(0); // held, not paid out
   });
 
@@ -185,7 +185,7 @@ describe("buyer pays", () => {
     await confirmDeal(dealId, "jordan");
     await payments.startCheckout(dealId, "maya", "https://yabe.test");
     const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
-    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 2_70]);
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 3_20]);
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
@@ -232,6 +232,9 @@ describe("paying the seller", () => {
     expect(await stage(dealId)).toBe("completed");
     const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
     expect(l.status).toBe("sold");
+    // For the books: what Yabe kept and what Stripe charged.
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(p).toMatchObject({ payoutCents: 92_00, sellerFeeCents: 8_00, stripeFeeCents: 3_65 });
     expect((await getMessages(dealId)).at(-1)?.body).toContain("$92 was sent to Jordan");
   });
 
@@ -744,9 +747,12 @@ describe("settling problems: partial refunds and returns", () => {
       });
       await payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "seller" }, "Not as described; seller at fault.");
       await payments.finishReturn(dealId);
-      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 117_75 });
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 118_25 }); // $100 + $14.75 + $3.50
+      // Both labels and Stripe's card fee cost more than 5% ($5), so the seller owes those.
       const [c] = await db.select().from(sellerCharge);
-      expect(c).toMatchObject({ sellerId: "jordan", dealId, amountCents: 5_00 });
+      expect(c).toMatchObject({ sellerId: "jordan", dealId, amountCents: 8_40 + 7_50 + 3_65 });
+      const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+      expect(p.stripeFeeCents).toBe(3_65);
     } finally {
       shippoOn = false;
     }

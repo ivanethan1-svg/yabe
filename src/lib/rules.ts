@@ -42,8 +42,13 @@ export const BANNED_ITEMS = [
 /** Seller fee, taken from the payout: 8%, at least $3 (Ethan, Dec 10). */
 export const SELLER_FEE_RATE = 0.08;
 export const SELLER_FEE_MIN_CENTS = 3_00;
-/** Buyer protection fee, added at checkout: 3%. */
+/**
+ * Buyer protection fee, added at checkout: 3% of the item price + 50c (Ethan, Dec 10).
+ * The 50c covers Stripe's fixed 30c per card payment, which a percentage alone doesn't
+ * on small deals (Vinted charges 5% + $0.70, eBay adds $0.30-0.40 per order).
+ */
 export const BUYER_PROTECTION_RATE = 0.03;
+export const BUYER_PROTECTION_FIXED_CENTS = 50;
 /** Over this price (in cents) the seller must send a photo and delivery needs a signature. */
 export const HIGH_VALUE_CENTS = 500_00;
 
@@ -96,6 +101,13 @@ export const PAYOUT_FAILURES_BEFORE_ALERT = 2;
  */
 export const SELLER_FAULT_FEE_RATE = 0.05;
 export const SELLER_FAULT_FEE_MAX_CENTS = 25_00;
+/**
+ * The seller-fault fee is never less than what the deal actually cost Yabe: the
+ * shipping labels it bought plus the card fee Stripe keeps on a refund (Ethan, Dec 10).
+ * Stripe's US card fee, used when its actual fee for the payment isn't known yet:
+ */
+export const CARD_FEE_RATE = 0.029;
+export const CARD_FEE_FIXED_CENTS = 30;
 
 /** Listing prices and counter-offers are whole dollars between $5 and $10,000 (Ethan, Dec 2026; $5 floor Dec 10). */
 export const MIN_PRICE_CENTS = 5_00;

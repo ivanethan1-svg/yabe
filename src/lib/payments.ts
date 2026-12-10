@@ -35,7 +35,17 @@ import {
 } from "./deal-rules";
 import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
-import { buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFaultFee, sellerPayout } from "./money";
+import {
+  BUYER_PROTECTION_LABEL,
+  buyerProtectionFee,
+  buyerTotal,
+  cardFeeEstimate,
+  formatMoney,
+  SELLER_FEE_LABEL,
+  sellerFaultFee,
+  sellerFee,
+  sellerPayout,
+} from "./money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
   DISPUTE_WINDOW_DAYS,
@@ -177,7 +187,7 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
       line_items: [
         line(l.title, d.priceCents),
         ...(d.shippingCents > 0 ? [line("Shipping", d.shippingCents)] : []),
-        line("Yabe buyer protection (3%)", protection),
+        line(`Yabe buyer protection (${BUYER_PROTECTION_LABEL})`, protection),
       ],
       payment_intent_data: { transfer_group: d.id, metadata: { deal_id: d.id } },
       // The phone goes on shipping labels (USPS needs one for a return label from the buyer).
@@ -205,11 +215,17 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
 /** Webhook: checkout.session.completed. Moves the deal to "paid" and holds the money. */
 export async function onCheckoutCompleted(sessionId: string) {
   const stripe = getStripe();
-  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ["payment_intent"] });
+  const session = await stripe.checkout.sessions.retrieve(sessionId, {
+    expand: ["payment_intent", "payment_intent.latest_charge.balance_transaction"],
+  });
   if (session.payment_status !== "paid") return;
   const pi = session.payment_intent as Stripe.PaymentIntent | null;
   if (!pi) return;
   const chargeId = typeof pi.latest_charge === "string" ? pi.latest_charge : (pi.latest_charge?.id ?? null);
+  // Stripe's fee for this payment, when it's already settled (otherwise stripeFeeFor fills it in later).
+  const charge = typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+  const bt = charge && typeof charge.balance_transaction === "object" ? charge.balance_transaction : null;
+  const stripeFeeCents = bt && typeof bt.fee === "number" ? bt.fee : null;
 
   await db.transaction(async (tx) => {
     const [p] = await tx.select().from(payment).where(eq(payment.checkoutSessionId, sessionId)).for("update");
@@ -232,7 +248,7 @@ export async function onCheckoutCompleted(sessionId: string) {
 
     await tx
       .update(payment)
-      .set({ status: "succeeded", paymentIntentId: pi.id, chargeId, updatedAt: now })
+      .set({ status: "succeeded", paymentIntentId: pi.id, chargeId, stripeFeeCents, updatedAt: now })
       .where(eq(payment.id, p.id));
     const ship = session.collected_information?.shipping_details;
     const phone = session.customer_details?.phone?.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "") || undefined;
@@ -512,6 +528,7 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
   const [seller] = await tx.select().from(user).where(eq(user.id, d.sellerId));
   if (!seller.stripeAccountId) throw new DealError("The seller hasn't set up payouts yet.");
 
+  await stripeFeeFor(tx, p); // for the books
   const earned = sellerPayout(d.priceCents - refundedCents);
   const owedFees = await collectSellerCharges(tx, d.sellerId, d.id, earned);
   const amount = earned - owedFees;
@@ -533,7 +550,7 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
   }
   await tx
     .update(payment)
-    .set({ transferId, payoutCents: amount, updatedAt: now })
+    .set({ transferId, payoutCents: amount, sellerFeeCents: sellerFee(d.priceCents - refundedCents), updatedAt: now })
     .where(eq(payment.id, p.id));
   await tx.update(deal).set({ stage: "completed", completedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "sold", updatedAt: now }).where(eq(listing.id, d.listingId));
@@ -583,12 +600,47 @@ async function collectSellerCharges(tx: Tx, sellerId: string, payoutDealId: stri
 }
 
 /**
+ * What a deal that fell through really cost Yabe: the shipping labels it bought
+ * (out and back) plus the card fee Stripe keeps when the buyer is refunded.
+ */
+async function dealCostsToYabe(tx: Tx, dealId: string) {
+  const [labels] = await tx
+    .select({ cents: sql<number>`coalesce(sum(${shipment.labelCostCents}), 0)::int` })
+    .from(shipment)
+    .where(and(eq(shipment.dealId, dealId), isNotNull(shipment.shippoTransactionId)));
+  const [p] = await tx
+    .select()
+    .from(payment)
+    .where(and(eq(payment.dealId, dealId), isNotNull(payment.paymentIntentId)));
+  const cardFee = p ? ((await stripeFeeFor(tx, p)) ?? cardFeeEstimate(p.totalCents)) : 0;
+  return (labels?.cents ?? 0) + cardFee;
+}
+
+/**
+ * Stripe's actual fee for a payment, for the books. Stripe often hasn't settled it
+ * when the checkout webhook arrives, so it's looked up (and saved) when first needed.
+ */
+async function stripeFeeFor(tx: Tx, p: typeof payment.$inferSelect) {
+  if (p.stripeFeeCents != null || !p.chargeId) return p.stripeFeeCents;
+  try {
+    const charge = await getStripe().charges.retrieve(p.chargeId, { expand: ["balance_transaction"] });
+    const bt = charge.balance_transaction;
+    const fee = bt && typeof bt === "object" ? bt.fee : null;
+    if (fee != null) await tx.update(payment).set({ stripeFeeCents: fee }).where(eq(payment.id, p.id));
+    return fee;
+  } catch (e) {
+    console.error(`Couldn't read Stripe's fee for payment ${p.id}`, e);
+    return null;
+  }
+}
+
+/**
  * The deal fell through because of the seller: they owe a cancellation fee
- * (5% of the price, at most $25), taken out of their next payout.
- * Returns the fee.
+ * (5% of the price, at most $25, but never less than what the deal cost Yabe in
+ * labels and card fees), taken out of their next payout. Returns the fee.
  */
 async function chargeSellerAtFault(tx: Tx, d: typeof deal.$inferSelect, reason: string) {
-  const amount = sellerFaultFee(d.priceCents);
+  const amount = sellerFaultFee(d.priceCents, await dealCostsToYabe(tx, d.id));
   if (amount <= 0) return 0;
   const [row] = await tx
     .insert(sellerCharge)
@@ -603,7 +655,8 @@ async function chargeSellerAtFault(tx: Tx, d: typeof deal.$inferSelect, reason: 
 /** The seller's side of the cancellation-fee message, for emails. */
 function faultFeeLine(fee: number) {
   return fee
-    ? `\n\nBecause the deal fell through on your side, a ${formatMoney(fee)} cancellation fee (5% of the price, at most $25) comes out of your next payout.`
+    ? `\n\nBecause the deal fell through on your side, a ${formatMoney(fee)} cancellation fee comes out of your next payout. ` +
+        "It's 5% of the price (at most $25), or what the deal cost Yabe in shipping labels and card fees if that's more."
     : "";
 }
 

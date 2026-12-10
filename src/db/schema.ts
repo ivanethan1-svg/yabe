@@ -261,6 +261,10 @@ export const payment = pgTable(
     /** Stripe transfer that paid the seller, once released. */
     transferId: text("transfer_id"),
     payoutCents: integer("payout_cents"),
+    /** Yabe's seller fee kept from this sale, set when the seller is paid. For the books. */
+    sellerFeeCents: integer("seller_fee_cents"),
+    /** What Stripe charged Yabe to take this payment (its card fee), from Stripe's records. For the books. */
+    stripeFeeCents: integer("stripe_fee_cents"),
     refundId: text("refund_id"),
     /** Cents refunded so far. Equal to totalCents for a full refund. */
     refundedCents: integer("refunded_cents").notNull().default(0),

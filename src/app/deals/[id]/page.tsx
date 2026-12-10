@@ -32,7 +32,7 @@ import {
   type DealFacts,
 } from "@/lib/deal-rules";
 import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
-import { buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
+import { BUYER_PROTECTION_LABEL, buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
@@ -191,7 +191,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
                 <p className="note"><b>{otherName} countered at {now}</b> (your price was {was}).</p>
                 <ActionButton action={acceptCounterAction} fields={fields} label={`Accept ${now}`} />
                 <small className="who">
-                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the 3% protection fee.
+                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the buyer protection fee.
                 </small>
                 <ActionButton action={declineCounterAction} fields={fields} label={`Decline, keep ${was}`} className="btn ghost wide" />
               </>,
@@ -445,7 +445,7 @@ function Summary({ d }: { d: DealView }) {
           <span>Item price</span><span>{formatMoney(d.priceCents)}</span>
           <span>{pickup ? "Local pickup" : "Shipping"}</span>
           <span>{pickup || d.shippingCents > 0 ? formatMoney(d.shippingCents) : "Not charged yet"}</span>
-          <span>Buyer protection (3%)</span><span>{formatMoney(buyerProtectionFee(d.priceCents))}</span>
+          <span>Buyer protection ({BUYER_PROTECTION_LABEL})</span><span>{formatMoney(buyerProtectionFee(d.priceCents))}</span>
           <span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span>
         </div>
         {isHighValue(d.priceCents) && !pickup && (
