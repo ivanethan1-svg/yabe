@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { removeListing, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember } from "@/lib/admin";
+import { removeListing, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember, waiveSellerCharge } from "@/lib/admin";
 import { auth } from "@/lib/auth";
 import { emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
@@ -25,6 +25,7 @@ import {
   staffCancelDeal,
   startCheckout,
   type DisputeDecision,
+  type Fault,
 } from "@/lib/payments";
 import {
   acceptListing,
@@ -369,8 +370,11 @@ function parseDecision(form: FormData): DisputeDecision | string {
   switch (form.get("decision")) {
     case "seller":
       return { kind: "seller" };
-    case "buyer":
-      return { kind: "buyer" };
+    case "buyer": {
+      const fault = form.get("sellerAtFault");
+      if (fault !== "yes" && fault !== "no") return "Choose whether the seller was at fault.";
+      return { kind: "buyer", sellerAtFault: fault === "yes" };
+    }
     case "partial": {
       const dollars = Number(String(form.get("refund") ?? "").replace(/[$,\s]/g, ""));
       if (!Number.isFinite(dollars) || dollars <= 0) return "Enter how much to refund.";
@@ -418,7 +422,10 @@ export async function staffCancelDealAction(_prev: FormState, form: FormData): P
   await requireAdmin(`/admin/deals/${dealId}`);
   const explanation = staffExplanation(form);
   if (typeof explanation !== "string") return explanation;
-  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => staffCancelDeal(dealId, staffId, explanation), [
+  const raw = form.get("fault") ?? "none";
+  if (raw !== "none" && raw !== "buyer" && raw !== "seller") return { error: "Choose whose side it fell through on.", values: formValues(form) };
+  const fault: Fault = raw;
+  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => staffCancelDeal(dealId, staffId, explanation, fault), [
     "/admin",
     `/admin/deals/${dealId}`,
     `/deals/${dealId}`,
@@ -439,6 +446,12 @@ export async function unsuspendMemberAction(_prev: FormState, form: FormData): P
 export async function renameMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
   const id = String(form.get("memberId") ?? "");
   return staffStep(form, `/admin/members/${id}`, () => renameMember(id, String(form.get("name") ?? "")), [`/admin/members/${id}`]);
+}
+
+export async function waiveSellerChargeAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const chargeId = String(form.get("chargeId") ?? "");
+  const memberId = String(form.get("memberId") ?? "");
+  return staffStep(form, `/admin/members/${memberId}`, (staffId) => waiveSellerCharge(staffId, chargeId), [`/admin/members/${memberId}`]);
 }
 
 export async function removeListingAction(_prev: FormState, form: FormData): Promise<FormState> {

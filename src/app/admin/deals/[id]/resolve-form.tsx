@@ -6,10 +6,14 @@ import { resolveDisputeAction, type FormState } from "@/app/actions";
 const radio = { width: "auto", minHeight: 0, marginTop: 4 } as const;
 const row = { display: "flex", gap: 8, alignItems: "start", fontWeight: 400 } as const;
 
-export function ResolveForm({ dealId, payout, refund, price, sellerName, buyerName, canReturn }: {
+export function ResolveForm({ dealId, payout, refund, buyerAtFaultRefund, faultFee, price, sellerName, buyerName, canReturn }: {
   dealId: string;
   payout: string;
   refund: string;
+  /** What the buyer gets back on a return they're at fault for, before the return label comes off. */
+  buyerAtFaultRefund: string;
+  /** The cancellation fee a seller at fault owes. */
+  faultFee: string;
   price: string;
   sellerName: string;
   buyerName: string;
@@ -59,11 +63,11 @@ export function ResolveForm({ dealId, payout, refund, price, sellerName, buyerNa
           <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="seller" required defaultChecked={v.returnPaidBy === "seller"} style={radio} />
-              <span>Seller at fault: Yabe covers the label, {buyerName} gets all {refund} back.</span>
+              <span>Seller at fault: Yabe covers the label, {buyerName} gets all {refund} back, and {sellerName} owes a {faultFee} cancellation fee.</span>
             </label>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="buyer" required defaultChecked={v.returnPaidBy === "buyer"} style={radio} />
-              <span>Buyer at fault: the label cost comes off {buyerName}&apos;s refund.</span>
+              <span>Buyer at fault: {buyerName} gets the {buyerAtFaultRefund} item price back minus the label. Yabe keeps shipping and the protection fee.</span>
             </label>
           </div>
         )}
@@ -81,6 +85,18 @@ export function ResolveForm({ dealId, payout, refund, price, sellerName, buyerNa
           <input type="radio" name="decision" value="buyer" required defaultChecked={v.decision === "buyer"} style={radio} />
           <span><b>Full refund, buyer keeps it</b>: {buyerName} gets back {refund}. For items that never arrived or aren&apos;t worth sending back.</span>
         </label>
+        {choice === "buyer" && (
+          <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
+            <label style={row}>
+              <input type="radio" name="sellerAtFault" value="yes" required defaultChecked={v.sellerAtFault === "yes"} style={radio} />
+              <span>Seller at fault (not as described, never sent): {sellerName} owes a {faultFee} cancellation fee.</span>
+            </label>
+            <label style={row}>
+              <input type="radio" name="sellerAtFault" value="no" required defaultChecked={v.sellerAtFault === "no"} style={radio} />
+              <span>Not the seller&apos;s fault (lost by the carrier): no fee.</span>
+            </label>
+          </div>
+        )}
       </fieldset>
       <label>
         Explanation (both sides see this in the chat and by email)

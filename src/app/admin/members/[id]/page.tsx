@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { renameMemberAction, suspendMemberAction, unsuspendMemberAction } from "@/app/actions";
+import { renameMemberAction, suspendMemberAction, unsuspendMemberAction, waiveSellerChargeAction } from "@/app/actions";
 import { getMember, isAdmin, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
@@ -17,6 +17,9 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   if (!m) notFound();
   const u = m.user;
   const staff = isAdmin(u);
+  const owed = m.charges
+    .filter((c) => !c.settledAt && !c.waivedAt)
+    .reduce((sum, c) => sum + c.amountCents - c.collectedCents, 0);
   return (
     <>
       <Link href="/admin" className="who">← Staff home</Link>
@@ -64,6 +67,34 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
           </div>
         </section>
         <aside style={{ display: "grid", gap: 16, alignContent: "start" }}>
+          {m.charges.length > 0 && (
+            <div className="panel">
+              <b>Cancellation fees</b>
+              <p className="note">
+                {owed ? `Owes ${formatMoney(owed)}, taken out of their next payouts.` : "Nothing owed right now."}
+              </p>
+              {m.charges.map((c) => {
+                const left = c.amountCents - c.collectedCents;
+                const state = c.waivedAt ? "waived" : c.settledAt ? "paid" : `${formatMoney(left)} left`;
+                return (
+                  <div key={c.id} style={{ display: "grid", gap: 6, marginTop: 10 }}>
+                    <div className="who">
+                      <Link href={`/admin/deals/${c.dealId}`}>{formatMoney(c.amountCents)}</Link> · {c.reason} · {day(c.createdAt)} · {state}
+                    </div>
+                    {!c.waivedAt && !c.settledAt && (
+                      <StaffForm
+                        action={waiveSellerChargeAction}
+                        fields={{ chargeId: c.id, memberId: u.id }}
+                        label={`Waive the ${formatMoney(left)} left`}
+                        danger
+                        confirmText={`Waive the ${formatMoney(left)} ${u.name} still owes for this deal?`}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <div className="panel">
             <b>Display name</b>
             <p className="note">Members can&apos;t change their own name. Change it here if they ask, or if it pretends to be Yabe.</p>

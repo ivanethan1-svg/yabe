@@ -8,13 +8,15 @@ type Props = {
   fields: Record<string, string>;
   /** A text box, e.g. the explanation both sides will read. */
   text?: { name: string; label: string; rows?: number; defaultValue?: string; short?: boolean };
+  /** A required pick-one question shown above the text box. */
+  choices?: { name: string; legend: string; options: { value: string; label: string }[] };
   label: string;
   danger?: boolean;
   confirmText?: string;
 };
 
 /** A small staff form: hidden ids, an optional text box, one button, and the error if any. */
-export function StaffForm({ action, fields, text, label, danger, confirmText }: Props) {
+export function StaffForm({ action, fields, text, choices, label, danger, confirmText }: Props) {
   const [state, run, pending] = useActionState(action, {});
   const v = state.values ?? {};
   return (
@@ -29,6 +31,24 @@ export function StaffForm({ action, fields, text, label, danger, confirmText }: 
       {Object.entries(fields).map(([k, val]) => (
         <input key={k} type="hidden" name={k} value={val} />
       ))}
+      {choices && (
+        <fieldset style={{ border: 0, padding: 0, margin: 0, display: "grid", gap: 6 }}>
+          <legend style={{ fontWeight: 700, marginBottom: 4 }}>{choices.legend}</legend>
+          {choices.options.map((o) => (
+            <label key={o.value} style={{ display: "flex", gap: 8, alignItems: "start", fontWeight: 400 }}>
+              <input
+                type="radio"
+                name={choices.name}
+                value={o.value}
+                required
+                defaultChecked={v[choices.name] === o.value}
+                style={{ width: "auto", minHeight: 0, marginTop: 4 }}
+              />
+              <span>{o.label}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       {text && (
         <label>
           {text.label}
