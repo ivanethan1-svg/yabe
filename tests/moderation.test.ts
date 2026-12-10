@@ -59,6 +59,7 @@ beforeEach(async () => {
   ai.configured = true;
   ai.answers = [];
   ai.calls = [];
+  await mod.setAiMode("staff", "opus");
 });
 
 describe("moderation rules", () => {
@@ -101,6 +102,14 @@ describe("moderation rules", () => {
     expect(canAccept({ status: "open", buyerId: "maya", screening: "held", createdAt: now }, "jordan")).toMatchObject({
       reason: expect.stringContaining("reviewed"),
     });
+  });
+});
+
+describe("the AI switch", () => {
+  it("starts Off: adding the API key alone doesn't turn it on", async () => {
+    await db.execute(sql`truncate table "app_setting"`);
+    expect((await mod.getAiSettings()).mode).toBe("off");
+    expect(await mod.aiScreeningOn()).toBe(false);
   });
 });
 

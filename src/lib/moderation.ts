@@ -98,8 +98,8 @@ async function writeSetting(q: Pick<Tx, "insert">, key: string, value: unknown, 
 export async function getAiSettings(): Promise<AiSettings> {
   const [mode, budget] = await Promise.all([readSetting<AiMode>("ai_mode"), readSetting<number>("ai_budget_usd")]);
   return {
-    // Ethan chose Opus 5.5 to start (Dec 10).
-    mode: mode && AI_MODES.includes(mode) ? mode : "opus",
+    // Off until staff turn it on (Ethan, Dec 10: launch with the AI off). Adding the API key alone doesn't start it.
+    mode: mode && AI_MODES.includes(mode) ? mode : "off",
     budgetUsd: typeof budget === "number" && budget > 0 ? budget : null,
   };
 }
@@ -155,7 +155,7 @@ export async function aiStatus(): Promise<AiStatus> {
   const byBudget = effectiveMode(settings.mode, settings.budgetUsd, spent);
   const running = keySet ? byBudget : "off";
   let why: string | null = null;
-  if (!keySet && settings.mode !== "off") why = "No Anthropic API key is set yet (ANTHROPIC_API_KEY in Vercel).";
+  if (!keySet && settings.mode !== "off") why = "No Anthropic API key is set yet (ANTHROPIC_API_KEY in Vercel), so it's off.";
   else if (byBudget !== settings.mode) {
     why = byBudget === "off"
       ? "This month's AI budget is used up. It comes back on the 1st."
