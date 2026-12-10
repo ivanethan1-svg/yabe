@@ -32,7 +32,9 @@ import {
   undoConfirm,
 } from "@/lib/deals";
 import { closeListing, createListing } from "@/lib/listings";
+import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
+import { testToolsOn } from "@/lib/test-tools";
 
 export type FormState = { error?: string; fieldErrors?: FieldErrors; values?: Record<string, string> };
 
@@ -57,6 +59,9 @@ export async function signUp(_prev: FormState, form: FormData): Promise<FormStat
   if (!parsed.success) {
     return { error: parsed.error.issues[0].message, values: formValues(form) };
   }
+  if (!(await allowAttempt(`sign-up:ip:${await clientIp()}`, 5, 60 * 60))) {
+    return { error: TOO_MANY, values: formValues(form) };
+  }
   try {
     await auth.api.signUpEmail({ body: parsed.data, headers: await headers() });
   } catch (e) {
@@ -74,6 +79,10 @@ export async function signUp(_prev: FormState, form: FormData): Promise<FormStat
 export async function signIn(_prev: FormState, form: FormData): Promise<FormState> {
   const email = String(form.get("email") ?? "");
   const password = String(form.get("password") ?? "");
+  // Stops password guessing: 5 tries per account and 20 per address every 15 minutes.
+  const okEmail = await allowAttempt(`sign-in:email:${email.trim().toLowerCase()}`, 5, 15 * 60);
+  const okIp = await allowAttempt(`sign-in:ip:${await clientIp()}`, 20, 15 * 60);
+  if (!okEmail || !okIp) return { error: TOO_MANY, values: formValues(form) };
   try {
     await auth.api.signInEmail({ body: { email, password }, headers: await headers() });
   } catch (e) {
@@ -95,6 +104,9 @@ export async function postListing(_prev: FormState, form: FormData): Promise<For
   const parsed = parseListingForm(form);
   if (!parsed.ok) {
     return { error: "Check the highlighted fields.", fieldErrors: parsed.errors, values: formValues(form) };
+  }
+  if (!(await allowAttempt(`listing:user:${me.id}`, 20, 24 * 60 * 60))) {
+    return { error: "You've posted a lot of listings today. Try again tomorrow.", values: formValues(form) };
   }
   const id = await createListing(me.id, parsed.data);
   revalidatePath("/");
@@ -145,6 +157,8 @@ export async function sendMessageAction(_prev: FormState, form: FormData): Promi
   const body = String(form.get("body") ?? "").trim();
   if (!body) return {};
   if (body.length > 2000) return { error: "Keep messages under 2,000 characters." };
+  const me = await requireUser("/deals");
+  if (!(await allowAttempt(`message:user:${me.id}`, 30, 60))) return { error: "Slow down a little: too many messages in a minute." };
   return dealStep(form, (dealId, userId) => sendMessage(dealId, userId, { body }));
 }
 
@@ -266,9 +280,6 @@ export async function cancelUnshippedAction(_prev: FormState, form: FormData) {
 }
 
 /** Test-mode shortcuts so the whole flow can be tried without waiting on a carrier or 3 days. */
-function testToolsOn() {
-  return process.env.YABE_TEST_TOOLS === "true";
-}
 
 export async function testDeliverAction(_prev: FormState, form: FormData) {
   if (!testToolsOn()) return { error: "Test tools are off." };

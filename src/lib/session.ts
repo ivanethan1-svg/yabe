@@ -20,9 +20,15 @@ export async function requireUser(returnTo: string): Promise<CurrentUser> {
   return user;
 }
 
-/** Only allow redirects to paths on this site. */
+/**
+ * Only allow redirects to paths on this site. Browsers treat "/\evil.com" like
+ * "//evil.com" (another site), so backslashes and control characters are refused too.
+ */
 export function safeNext(value: unknown, fallback = "/") {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
+  return typeof value === "string" &&
+    value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !/[\\\x00-\x1f]/.test(value)
     ? value
     : fallback;
 }

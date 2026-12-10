@@ -20,6 +20,10 @@ export const auth = betterAuth({
     minPasswordLength: 8,
     // Email verification and password reset emails come with the email stage.
   },
+  // Yabe signs people in and up through its own forms (src/app/actions.ts), which
+  // limit password guessing across all servers. Close Better Auth's public
+  // sign-in and sign-up addresses so nobody can go around those limits.
+  disabledPaths: ["/sign-in/email", "/sign-up/email"],
   // nextCookies lets server actions set the sign-in cookie. Keep it last.
   plugins: [nextCookies()],
 });

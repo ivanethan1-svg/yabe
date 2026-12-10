@@ -36,6 +36,13 @@
       "when": 1796862163593,
       "tag": "0004_counter_offers",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796884098059,
+      "tag": "0005_rate_limit",
+      "breakpoints": true
     }
   ]
 }

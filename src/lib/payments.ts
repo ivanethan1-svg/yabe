@@ -18,7 +18,7 @@ import { check, DealError, lockDeal, nameOf, note, type Tx } from "./deals";
 import { buyerProtectionFee, buyerTotal, formatMoney, sellerPayout } from "./money";
 import { DISPUTE_WINDOW_DAYS, isHighValue, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
 import { PARCELS } from "./shipping-quote";
-import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus, watchTracking } from "./shippo";
+import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
 import { getStripe } from "./stripe";
 
 // How money moves (Stripe Connect, "separate charges and transfers"):
@@ -181,8 +181,11 @@ export async function onCheckoutCompleted(sessionId: string) {
     const { d } = await lockDeal(tx, p.dealId, null);
     const now = new Date();
 
-    if (d.stage !== "confirmed") {
-      // A second payment for a deal that's already paid (e.g. two checkout tabs). Give it back.
+    // Stripe must have charged exactly what Yabe asked for, in dollars. Anything
+    // else (a deal already paid in another tab, or a mismatch) is given back.
+    const wrongAmount = session.amount_total !== p.totalCents || session.currency !== "usd";
+    if (wrongAmount) console.error(`Checkout ${sessionId} charged ${session.amount_total} ${session.currency}, expected ${p.totalCents} usd`);
+    if (d.stage !== "confirmed" || wrongAmount) {
       const refund = await stripe.refunds.create({ payment_intent: pi.id }, { idempotencyKey: `dup-${p.id}` });
       await tx
         .update(payment)
@@ -244,9 +247,15 @@ export async function onCheckoutExpired(sessionId: string) {
 // ---------------------------------------------------------------------------
 
 export async function markShipped(dealId: string, sellerId: string, carrier: string, trackingNumber: string) {
+  // With Shippo on, sellers ship with Yabe's label, which goes to the buyer's
+  // address (and needs a signature over $500). A typed-in tracking number could
+  // belong to any parcel delivered anywhere, which would start the payout clock.
+  if (shippoConfigured()) throw new DealError("Ship with Yabe's prepaid label so delivery to the buyer can be tracked.");
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
     check(canMarkShipped(facts, role));
+    const [used] = await tx.select({ id: shipment.id }).from(shipment).where(eq(shipment.trackingNumber, trackingNumber));
+    if (used) throw new DealError("That tracking number is already used on another Yabe deal.");
     const now = new Date();
     await tx
       .update(deal)
@@ -255,8 +264,6 @@ export async function markShipped(dealId: string, sellerId: string, carrier: str
     await tx.insert(shipment).values({ dealId: d.id, carrier, trackingNumber });
     await note(tx, d.id, `${await nameOf(tx, sellerId)} shipped it with ${carrier}, tracking ${trackingNumber}.`);
   });
-  // Ask for tracking updates so delivery is detected. Best effort: the buyer can still confirm by hand.
-  if (shippoConfigured()) await watchTracking(carrier, trackingNumber).catch((e) => console.error("watchTracking", e));
 }
 
 /**
@@ -319,7 +326,8 @@ export async function labelLinkForSeller(dealId: string, sellerId: string) {
  */
 export async function onTrackingUpdate(trackingNumber: string) {
   const [s] = await db.select().from(shipment).where(eq(shipment.trackingNumber, trackingNumber));
-  if (!s) return;
+  // Only Yabe's own labels count: their address is the buyer's, so "delivered" means delivered to them.
+  if (!s?.shippoTransactionId) return;
   const status = await trackingStatus(s.carrier, s.trackingNumber);
   await db.update(shipment).set({ trackingStatus: status, updatedAt: new Date() }).where(eq(shipment.id, s.id));
   if (status === "DELIVERED") {
