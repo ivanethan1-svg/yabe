@@ -27,6 +27,7 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
             {u.email} {u.emailVerified ? "(confirmed)" : "(not confirmed)"} · joined {day(u.createdAt)}
             {staff && " · staff"} · payouts {u.payoutsEnabled ? "set up" : "not set up"}
             {u.suspendedAt && <> · <b>suspended {day(u.suspendedAt)}</b></>}
+            {m.owedCents > 0 && <> · <b>owes Yabe {formatMoney(m.owedCents)}</b> (taken from their next payout)</>}
           </p>
         </div>
       </div>

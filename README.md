@@ -62,9 +62,14 @@ transfers". Before sellers can sign up for payouts, finish the Connect platform 
    and, on a public https site, the seller's `/sellers/[id]` page as their website, so Stripe doesn't ask for one.
 2. When both sides confirm, the buyer pays on Stripe Checkout. The money sits in Yabe's Stripe balance.
 3. When the buyer confirms it's as described, or 3 days after delivery with no problem reported, Yabe transfers the
-   price minus the 8% fee to the seller. A daily job (`/api/cron/payouts`, see `vercel.json`) handles the 3-day case.
+   price minus the seller fee (8%, at least $2) to the seller. A daily job (`/api/cron/payouts`, see `vercel.json`)
+   handles the 3-day case. The buyer pays a 3% + 50¢ protection fee at checkout.
 4. A reported problem keeps the money on hold. If the seller misses the 3-business-day ship deadline, the buyer can
    cancel for a full refund.
+5. Whoever causes a refund pays for it. A seller who doesn't ship, or sends something not as described, owes Yabe's
+   labels and Stripe's card fee (`seller_charge` table), taken from their next payouts. A return that's the buyer's
+   choice refunds the item price minus the return label. Each payment records Stripe's actual fee, the seller fee and
+   anything kept for what the seller owed, for the books.
 
 To try it locally:
 

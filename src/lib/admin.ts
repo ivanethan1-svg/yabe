@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { deal, dispute, listing, message, payment, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
+import { sellerOwes } from "./payments";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
 
 // Yabe staff are the accounts whose email is listed in ADMIN_EMAILS (comma
@@ -221,7 +222,7 @@ export async function getMember(id: string) {
       .orderBy(desc(deal.updatedAt))
       .limit(100),
   ]);
-  return { user: u, listings, deals };
+  return { user: u, listings, deals, owedCents: await sellerOwes(id) };
 }
 
 // ---------------------------------------------------------------------------

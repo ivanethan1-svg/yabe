@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
-import { deal, dispute, emailOutbox, listing, payment, user } from "@/db/schema";
+import { deal, dispute, emailOutbox, listing, payment, sellerCharge, user } from "@/db/schema";
 
 // A stand-in for Stripe that records what Yabe asks it to do.
 const calls: { method: string; args: unknown[] }[] = [];
@@ -47,7 +47,7 @@ const fakeStripe = {
           },
         },
         customer_details: { phone: "+1 (312) 555-0199" },
-        payment_intent: { id: `pi_for_${id}`, latest_charge: `ch_for_${id}` },
+        payment_intent: { id: `pi_for_${id}`, latest_charge: { id: `ch_for_${id}`, balance_transaction: { fee: 3_65 } } },
       })),
       expire: record("sessions.expire", (id) => ({ id, status: "expired" })),
     },
@@ -155,23 +155,23 @@ describe("seller payouts setup", () => {
 });
 
 describe("buyer pays", () => {
-  it("charges price + 3% protection and holds it", async () => {
+  it("charges price + 3% + 50c protection and holds it", async () => {
     const { dealId } = await confirmedDeal();
     const url = await payments.startCheckout(dealId, "maya", "https://yabe.test");
     expect(url).toMatch(/^https:\/\/checkout\.stripe\.test/);
     const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
-    // Item, shipping quote (sneakers within the region), 3% protection.
-    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_00]);
+    // Item, shipping quote (sneakers within the region), 3% + 50c protection.
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_50]);
 
     await expect(payments.startCheckout(dealId, "jordan", "https://yabe.test")).rejects.toThrow(/Only the buyer/);
 
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
-    expect(p).toMatchObject({ totalCents: 115_00, status: "pending" });
+    expect(p).toMatchObject({ totalCents: 115_50, status: "pending" });
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.onCheckoutCompleted(p.checkoutSessionId); // webhooks can repeat
     expect(await stage(dealId)).toBe("paid");
     const [after] = await db.select().from(payment).where(eq(payment.id, p.id));
-    expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}` });
+    expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}`, stripeFeeCents: 3_65 });
     expect(called("transfers.create")).toHaveLength(0); // held, not paid out
   });
 
@@ -185,7 +185,7 @@ describe("buyer pays", () => {
     await confirmDeal(dealId, "jordan");
     await payments.startCheckout(dealId, "maya", "https://yabe.test");
     const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
-    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 2_70]);
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 3_20]);
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
@@ -356,6 +356,57 @@ describe("refunds", () => {
   });
 });
 
+describe("sellers pay for refunds they cause", () => {
+  it("a seller who doesn't ship owes the card fee, taken from their next payout", async () => {
+    const first = await paidDeal();
+    await db.update(deal).set({ paidAt: new Date(Date.now() - 7 * 86_400_000) }).where(eq(deal.id, first.dealId));
+    await payments.cancelUnshipped(first.dealId, "maya");
+    expect(await payments.sellerOwes("jordan")).toBe(3_65); // Stripe's fee on the $115.50 charge
+
+    const second = await paidDeal();
+    await payments.markShipped(second.dealId, "jordan", "USPS", "9400111899224");
+    await payments.markDelivered(second.dealId);
+    await payments.confirmReceipt(second.dealId, "maya");
+    expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 92_00 - 3_65 });
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, second.dealId));
+    expect(p).toMatchObject({ payoutCents: 88_35, sellerFeeCents: 8_00, deductedCents: 3_65 });
+    expect(await payments.sellerOwes("jordan")).toBe(0);
+    expect((await getMessages(second.dealId)).at(-1)?.body).toContain("owed Yabe");
+  });
+
+  it("sends nothing when what the seller owes uses up the whole payout, and carries the rest over", async () => {
+    const old = await paidDeal();
+    await db.insert(sellerCharge).values({ sellerId: "jordan", dealId: old.dealId, cents: 100_00, reason: "test" });
+    calls.length = 0;
+    await payments.markShipped(old.dealId, "jordan", "USPS", "9400111899225");
+    await payments.markDelivered(old.dealId);
+    await payments.confirmReceipt(old.dealId, "maya");
+    expect(called("transfers.create")).toHaveLength(0);
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, old.dealId));
+    expect(p).toMatchObject({ transferId: payments.NO_TRANSFER, payoutCents: 0, deductedCents: 92_00 });
+    expect(await stage(old.dealId)).toBe("completed");
+    expect(await payments.sellerOwes("jordan")).toBe(8_00);
+  });
+
+  it("a full refund that's no one's fault (lost in the mail) costs the seller nothing", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899226");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "The box arrived empty.");
+    await payments.resolveDispute(dealId, "staff", { kind: "buyer", sellerAtFault: false }, "Lost by the carrier; Yabe files a claim.");
+    expect(await payments.sellerOwes("jordan")).toBe(0);
+  });
+
+  it("a full refund for a fake charges the seller Yabe's card fee", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899227");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "These are fake.");
+    await payments.resolveDispute(dealId, "staff", { kind: "buyer", sellerAtFault: true }, "Not authentic; seller at fault.");
+    expect(await payments.sellerOwes("jordan")).toBe(3_65); // no Yabe label on this one, just the card fee
+  });
+});
+
 describe("staff settle a reported problem", () => {
   async function disputedDeal() {
     const ids = await paidDeal();
@@ -375,12 +426,12 @@ describe("staff settle a reported problem", () => {
     expect(x).toMatchObject({ status: "resolved", decision: "seller", resolvedById: "staff" });
     expect((await getMessages(dealId)).at(-1)?.body).toContain("decided for the seller");
     // Settled once only.
-    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "Changed my mind about it.")).rejects.toThrow(/no open problem/);
+    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer", sellerAtFault: true }, "Changed my mind about it.")).rejects.toThrow(/no open problem/);
   });
 
   it("refunds everything the buyer paid when staff decide for them", async () => {
     const { dealId, listingId } = await disputedDeal();
-    await payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "The seller's photos didn't show the scuff.");
+    await payments.resolveDispute(dealId, "staff", { kind: "buyer", sellerAtFault: true }, "The seller's photos didn't show the scuff.");
     expect(called("refunds.create")[0].args[0]).toMatchObject({ payment_intent: expect.stringMatching(/^pi_for_/) });
     expect(called("transfers.create")).toHaveLength(0);
     expect(await stage(dealId)).toBe("refunded");
@@ -395,7 +446,7 @@ describe("staff settle a reported problem", () => {
 
   it("can't settle a deal with no reported problem", async () => {
     const { dealId } = await paidDeal();
-    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer" }, "No problem was reported here.")).rejects.toThrow(/no open problem/);
+    await expect(payments.resolveDispute(dealId, "staff", { kind: "buyer", sellerAtFault: true }, "No problem was reported here.")).rejects.toThrow(/no open problem/);
   });
 });
 
@@ -636,7 +687,9 @@ describe("settling problems: partial refunds and returns", () => {
       carrierStatus = "DELIVERED";
       await payments.onTrackingUpdate("9400100000000000000099");
       expect(await stage(dealId)).toBe("refunded");
-      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 117_75 - 7_50 }) // $100 + $14.75 live shipping quote + $3;
+      // The buyer's side: the $100 item price minus the $7.50 return label. Shipping and protection aren't refunded.
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 100_00 - 7_50 });
+      expect(await db.select().from(sellerCharge)).toHaveLength(0); // the seller owes nothing
       expect(called("transfers.create")).toHaveLength(0);
     } finally {
       shippoOn = false;
@@ -653,7 +706,11 @@ describe("settling problems: partial refunds and returns", () => {
       });
       await payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "seller" }, "Not as described; seller at fault.");
       await payments.finishReturn(dealId);
-      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 117_75 });
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 118_25 }); // everything: $100 + $14.75 + $3.50
+      // The seller owes both labels and Stripe's card fee, taken from their next payout.
+      const [c] = await db.select().from(sellerCharge);
+      expect(c).toMatchObject({ sellerId: "jordan", dealId, cents: 8_40 + 7_50 + 3_65, recoveredCents: 0 });
+      expect(await payments.sellerOwes("jordan")).toBe(19_55);
     } finally {
       shippoOn = false;
     }

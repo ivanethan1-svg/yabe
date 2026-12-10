@@ -369,8 +369,11 @@ function parseDecision(form: FormData): DisputeDecision | string {
   switch (form.get("decision")) {
     case "seller":
       return { kind: "seller" };
-    case "buyer":
-      return { kind: "buyer" };
+    case "buyer": {
+      const fault = form.get("fault");
+      if (fault !== "seller" && fault !== "none") return "Choose whether the seller is at fault.";
+      return { kind: "buyer", sellerAtFault: fault === "seller" };
+    }
     case "partial": {
       const dollars = Number(String(form.get("refund") ?? "").replace(/[$,\s]/g, ""));
       if (!Number.isFinite(dollars) || dollars <= 0) return "Enter how much to refund.";

@@ -7,6 +7,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -258,9 +259,18 @@ export const payment = pgTable(
     protectionCents: integer("protection_cents").notNull(),
     totalCents: integer("total_cents").notNull(),
     status: paymentStatus("status").notNull().default("pending"),
-    /** Stripe transfer that paid the seller, once released. */
+    /** What Stripe charged Yabe to take this payment (its card fee), from Stripe's records. For the books. */
+    stripeFeeCents: integer("stripe_fee_cents"),
+    /**
+     * Stripe transfer that paid the seller, once released. NO_TRANSFER when the
+     * seller was paid nothing because what they owed Yabe used up the whole payout.
+     */
     transferId: text("transfer_id"),
     payoutCents: integer("payout_cents"),
+    /** Yabe's seller fee kept from this sale, set when the seller is paid. */
+    sellerFeeCents: integer("seller_fee_cents"),
+    /** Taken from this payout to pay back what the seller owed Yabe (see seller_charge). */
+    deductedCents: integer("deducted_cents").notNull().default(0),
     refundId: text("refund_id"),
     /** Cents refunded so far. Equal to totalCents for a full refund. */
     refundedCents: integer("refunded_cents").notNull().default(0),
@@ -268,6 +278,35 @@ export const payment = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [index("payment_deal_idx").on(t.dealId)],
+);
+
+// ---------------------------------------------------------------------------
+// What sellers owe Yabe
+// ---------------------------------------------------------------------------
+
+/**
+ * Costs a seller caused Yabe on a refunded deal (shipping labels, the card fee
+ * Stripe keeps). Taken out of the seller's next payouts, oldest first.
+ */
+export const sellerCharge = pgTable(
+  "seller_charge",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerId: text("seller_id")
+      .notNull()
+      .references(() => user.id),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id),
+    cents: integer("cents").notNull(),
+    /** Shown to the seller and staff, e.g. "Shipping label and card fee on a refunded sale". */
+    reason: text("reason").notNull(),
+    /** Paid back so far from later payouts. The charge is settled when this equals cents. */
+    recoveredCents: integer("recovered_cents").notNull().default(0),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("seller_charge_seller_idx").on(t.sellerId), uniqueIndex("seller_charge_deal_idx").on(t.dealId)],
 );
 
 // ---------------------------------------------------------------------------

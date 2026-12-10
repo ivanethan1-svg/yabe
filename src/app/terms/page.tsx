@@ -4,6 +4,7 @@ import { formatMoney } from "@/lib/money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
   BANNED_ITEMS,
+  BUYER_PROTECTION_FIXED_CENTS,
   BUYER_PROTECTION_RATE,
   DISPUTE_WINDOW_DAYS,
   HIGH_VALUE_CENTS,
@@ -11,6 +12,8 @@ import {
   PAY_WITHIN_HOURS,
   PICKUP_AUTO_CONFIRM_DAYS,
   PICKUP_ONLY_CATEGORIES,
+  MIN_PRICE_CENTS,
+  SELLER_FEE_MIN_CENTS,
   SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
   SIGNATURE_FEE_CENTS,
@@ -84,11 +87,13 @@ export default function TermsPage() {
       <ul>
         <li>Posting a wanted listing and accepting one is free.</li>
         <li>
-          <b>Seller fee:</b> {pct(SELLER_FEE_RATE)} of the agreed item price, taken from the seller&apos;s payout.
+          <b>Seller fee:</b> {pct(SELLER_FEE_RATE)} of the agreed item price, with a minimum of{" "}
+          {formatMoney(SELLER_FEE_MIN_CENTS)} per sale, taken from the seller&apos;s payout. Prices start at{" "}
+          {formatMoney(MIN_PRICE_CENTS)}.
         </li>
         <li>
-          <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price, paid by the buyer at
-          checkout.
+          <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price plus{" "}
+          {formatMoney(BUYER_PROTECTION_FIXED_CENTS)}, paid by the buyer at checkout.
         </li>
         <li>
           <b>Shipping:</b> the buyer pays Yabe&apos;s shipping quote, shown before the buyer confirms. It is the
@@ -154,12 +159,23 @@ export default function TermsPage() {
         </li>
         <li>
           If a return is needed, Yabe provides a prepaid return label and the refund is made once tracking shows the
-          seller has the item back. Whoever is at fault pays the return shipping: if it&apos;s the buyer, the label cost
-          comes off their refund.
+          seller has the item back. Whoever is at fault pays for the return:
+          <ul>
+            <li>
+              If the return is the buyer&apos;s choice or fault, the buyer gets back the item price minus the return
+              label. The original shipping and the buyer protection fee are not refunded.
+            </li>
+            <li>If it&apos;s the seller&apos;s fault, the buyer gets back everything they paid.</li>
+          </ul>
         </li>
         <li>
-          A refund returns what the buyer paid for the deal (item, shipping and buyer protection fee) to the original
-          card.
+          Otherwise a refund returns what the buyer paid for the deal (item, shipping and buyer protection fee) to the
+          original card.
+        </li>
+        <li>
+          When a paid deal is refunded because of the seller (it wasn&apos;t shipped in time, or it wasn&apos;t as
+          described), the seller pays back the costs Yabe can&apos;t recover: the shipping labels Yabe bought and the
+          card processing fee our payment processor keeps. Yabe takes this from the seller&apos;s next payouts.
         </li>
         <li>Problems reported after the {DISPUTE_WINDOW_DAYS}-day window, or after the buyer confirmed the item, are not covered.</li>
       </ul>

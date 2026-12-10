@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { postListing, type FormState } from "@/app/actions";
-import { BANNED_ITEMS, CATEGORIES, CONDITIONS } from "@/lib/rules";
+import { BANNED_ITEMS, CATEGORIES, CONDITIONS, MIN_PRICE_CENTS } from "@/lib/rules";
 
 export function PostForm() {
   const [state, action, pending] = useActionState<FormState, FormData>(postListing, {});
@@ -33,7 +33,7 @@ export function PostForm() {
           Your price
           <div className="pin">
             <b>$</b>
-            <input name="price" type="number" min={1} step={1} required inputMode="numeric" placeholder="95" defaultValue={v.price} {...inv("price")} />
+            <input name="price" type="number" min={MIN_PRICE_CENTS / 100} step={1} required inputMode="numeric" placeholder="95" defaultValue={v.price} {...inv("price")} />
           </div>
           {err("price")}
         </label>

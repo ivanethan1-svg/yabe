@@ -33,7 +33,7 @@ describe("parseListingForm", () => {
     ["category", "Guns", "category"],
     ["price", "", "Enter a price"],
     ["price", "abc", "Enter a price"],
-    ["price", "0", "at least $1"],
+    ["price", "0", "at least $5"],
     ["price", "12.50", "whole-dollar"],
     ["price", "10001", "at most $10,000"],
     ["condition", "Broken", "condition"],
