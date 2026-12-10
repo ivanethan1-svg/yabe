@@ -44,7 +44,7 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
               {me?.id === l.buyerId ? (
                 <Link className="btn ghost wide" href={`/listings/${l.id}`}>Your listing</Link>
               ) : l.status === "talking" ? (
-                <button className="btn wide" disabled>Another seller is talking</button>
+                <Link className="btn ghost wide" href={`/listings/${l.id}`}>In talks with a seller</Link>
               ) : (
                 <Link className="btn wide" href={`/listings/${l.id}`}>Have it? {formatMoney(l.priceCents)}</Link>
               )}

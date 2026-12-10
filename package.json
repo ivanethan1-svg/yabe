@@ -13,6 +13,7 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4",
     "next": "16.5.1",
@@ -20,6 +21,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
+    "stripe": "^23.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

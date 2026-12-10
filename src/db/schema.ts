@@ -2,12 +2,25 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+
+/** A US street address, as carriers need it for labels. */
+export type Address = {
+  name: string;
+  street1: string;
+  street2?: string;
+  city: string;
+  state: string;
+  zip: string;
+  /** Sender's phone. USPS won't issue a label without one. */
+  phone?: string;
+};
 
 // ---------------------------------------------------------------------------
 // Accounts (shape required by Better Auth)
@@ -19,6 +32,12 @@ export const user = pgTable("user", {
   email: text("email").notNull().unique(),
   emailVerified: boolean("email_verified").notNull().default(false),
   image: text("image"),
+  /** Stripe Express account that receives this person's payouts as a seller. */
+  stripeAccountId: text("stripe_account_id").unique(),
+  /** True once Stripe says the account can receive transfers. */
+  payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
+  /** Where this person ships from as a seller. Saved the first time they buy a label. */
+  shipFrom: jsonb("ship_from").$type<Address>(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -113,6 +132,183 @@ export const listing = pgTable(
   ],
 );
 
+// ---------------------------------------------------------------------------
+// Deals: one seller working with one buyer on a listing
+// ---------------------------------------------------------------------------
+
+/**
+ * talking    – chatting and swapping photos; either side can back out
+ * confirmed  – both sides confirmed; next the buyer is charged (stage 3)
+ * paid       – buyer charged, Yabe holds the money; seller ships or hands over
+ * shipped    – in transit
+ * delivered  – arrived; buyer has 3 days to report a problem
+ * disputed   – buyer reported a problem; money stays on hold
+ * completed  – seller paid out
+ * cancelled  – someone backed out before payment
+ */
+export const dealStage = pgEnum("deal_stage", [
+  "talking",
+  "confirmed",
+  "paid",
+  "shipped",
+  "delivered",
+  "disputed",
+  "completed",
+  "cancelled",
+]);
+
+export const deal = pgTable(
+  "deal",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listing.id, { onDelete: "cascade" }),
+    buyerId: text("buyer_id")
+      .notNull()
+      .references(() => user.id),
+    sellerId: text("seller_id")
+      .notNull()
+      .references(() => user.id),
+    /** The agreed price: the listing price when the seller accepted, or an accepted counter-offer. */
+    priceCents: integer("price_cents").notNull(),
+    stage: dealStage("stage").notNull().default("talking"),
+    /** A seller's counter-offer waiting for the buyer's answer, in cents. Null when none is pending. */
+    counterCents: integer("counter_cents"),
+    buyerConfirmedAt: timestamp("buyer_confirmed_at"),
+    sellerConfirmedAt: timestamp("seller_confirmed_at"),
+    confirmedAt: timestamp("confirmed_at"),
+    /** Seller's ZIP when they accepted, used for the shipping quote and pickup distance. */
+    shipFromZip: text("ship_from_zip"),
+    /** The buyer's full address, collected by Stripe Checkout. */
+    shipTo: jsonb("ship_to").$type<Address>(),
+    /** Shipping the buyer pays, from Yabe's quote. 0 for local pickup. */
+    shippingCents: integer("shipping_cents").notNull().default(0),
+    paidAt: timestamp("paid_at"),
+    shippedAt: timestamp("shipped_at"),
+    carrier: text("carrier"),
+    trackingNumber: text("tracking_number"),
+    deliveredAt: timestamp("delivered_at"),
+    completedAt: timestamp("completed_at"),
+    cancelledById: text("cancelled_by_id").references(() => user.id),
+    cancelledAt: timestamp("cancelled_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("deal_listing_idx").on(t.listingId),
+    index("deal_buyer_idx").on(t.buyerId),
+    index("deal_seller_idx").on(t.sellerId),
+  ],
+);
+
+export const message = pgTable(
+  "message",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    /** Null for Yabe's own system notes ("Jordan confirmed"). */
+    senderId: text("sender_id").references(() => user.id),
+    body: text("body"),
+    /** Storage key of an attached photo, served through /api/photos/[id]. */
+    photoKey: text("photo_key"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("message_deal_created_idx").on(t.dealId, t.createdAt)],
+);
+
+// ---------------------------------------------------------------------------
+// Money: what the buyer paid, held until it's transferred to the seller
+// ---------------------------------------------------------------------------
+
+/**
+ * pending   – Stripe Checkout opened, not paid yet
+ * succeeded – the buyer paid; Yabe holds the money
+ * expired   – the checkout page timed out unpaid
+ * refunded  – the money went back to the buyer
+ */
+export const paymentStatus = pgEnum("payment_status", ["pending", "succeeded", "expired", "refunded"]);
+
+export const payment = pgTable(
+  "payment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    checkoutSessionId: text("checkout_session_id").notNull().unique(),
+    paymentIntentId: text("payment_intent_id"),
+    chargeId: text("charge_id"),
+    itemCents: integer("item_cents").notNull(),
+    shippingCents: integer("shipping_cents").notNull(),
+    protectionCents: integer("protection_cents").notNull(),
+    totalCents: integer("total_cents").notNull(),
+    status: paymentStatus("status").notNull().default("pending"),
+    /** Stripe transfer that paid the seller, once released. */
+    transferId: text("transfer_id"),
+    payoutCents: integer("payout_cents"),
+    refundId: text("refund_id"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("payment_deal_idx").on(t.dealId)],
+);
+
+// ---------------------------------------------------------------------------
+// Shipping labels Yabe bought (through Shippo)
+// ---------------------------------------------------------------------------
+
+export const shipment = pgTable(
+  "shipment",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    /** Shippo transaction id, or null when the seller entered their own tracking number. */
+    shippoTransactionId: text("shippo_transaction_id").unique(),
+    carrier: text("carrier").notNull(),
+    service: text("service"),
+    trackingNumber: text("tracking_number").notNull(),
+    trackingUrl: text("tracking_url"),
+    labelCostCents: integer("label_cost_cents"),
+    signatureRequired: boolean("signature_required").notNull().default(false),
+    /** Latest carrier status, e.g. TRANSIT or DELIVERED. */
+    trackingStatus: text("tracking_status"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("shipment_deal_idx").on(t.dealId), index("shipment_tracking_idx").on(t.trackingNumber)],
+);
+
+export const disputeStatus = pgEnum("dispute_status", ["open", "resolved"]);
+
+export const dispute = pgTable(
+  "dispute",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    dealId: uuid("deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    openedById: text("opened_by_id")
+      .notNull()
+      .references(() => user.id),
+    reason: text("reason").notNull(),
+    status: disputeStatus("status").notNull().default("open"),
+    /** Filled in by Yabe staff when they decide (admin page comes later). */
+    outcome: text("outcome"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at"),
+  },
+  (t) => [index("dispute_deal_idx").on(t.dealId)],
+);
+
 export type User = typeof user.$inferSelect;
+export type Payment = typeof payment.$inferSelect;
+export type Deal = typeof deal.$inferSelect;
+export type DealStage = (typeof dealStage.enumValues)[number];
+export type Message = typeof message.$inferSelect;
 export type Listing = typeof listing.$inferSelect;
 export type ListingStatus = (typeof listingStatus.enumValues)[number];

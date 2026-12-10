@@ -1,0 +1,368 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import {
+  acceptCounterAction,
+  backOutAction,
+  declineCounterAction,
+  cancelUnshippedAction,
+  confirmAction,
+  confirmReceiptAction,
+  handOverAction,
+  payAction,
+  testDeliverAction,
+  testSkipWindowAction,
+  undoConfirmAction,
+} from "@/app/actions";
+import { ActionButton } from "@/components/action-button";
+import { CategoryArt } from "@/components/category-art";
+import {
+  canCancelUnshipped,
+  canChat,
+  canConfirm,
+  canReportProblem,
+  currentStep,
+  disputeDeadline,
+  shipDeadline,
+  stepsFor,
+  type DealFacts,
+} from "@/lib/deal-rules";
+import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
+import { buyerProtectionFee, buyerTotal, formatMoney, sellerFee, sellerPayout } from "@/lib/money";
+import { isHighValue, isPickupOnly } from "@/lib/rules";
+import { requireUser } from "@/lib/session";
+import { Chat, type ChatLine } from "./chat";
+import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
+import { db } from "@/db";
+import { shipment, user, type Address } from "@/db/schema";
+import { reconcileCheckouts } from "@/lib/payments";
+import { shippoConfigured } from "@/lib/shippo";
+import { eq } from "drizzle-orm";
+
+const shortDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+const testTools = () => process.env.YABE_TEST_TOOLS === "true";
+
+function facts(d: DealView): DealFacts {
+  return { ...d };
+}
+
+export const metadata: Metadata = { title: "Deal" };
+
+export default async function DealPage({ params, searchParams }: PageProps<"/deals/[id]">) {
+  const [{ id }, { paid }] = await Promise.all([params, searchParams]);
+  const me = await requireUser(`/deals/${id}`);
+  let d = await getDealForUser(id, me.id);
+  if (!d) notFound();
+  if (paid && d.role === "buyer" && d.stage === "confirmed") {
+    await reconcileCheckouts(d.id);
+    d = (await getDealForUser(id, me.id))!;
+  }
+  const [messages, [ship], [seller]] = await Promise.all([
+    getMessages(d.id),
+    db.select().from(shipment).where(eq(shipment.dealId, d.id)),
+    db.select({ shipFrom: user.shipFrom }).from(user).where(eq(user.id, d.sellerId)),
+  ]);
+  const extras: Extras = {
+    hasYabeLabel: Boolean(ship?.shippoTransactionId),
+    trackingUrl: ship?.trackingUrl ?? null,
+    savedFrom: d.role === "seller" ? (seller?.shipFrom ?? null) : null,
+  };
+
+  const otherName = d.role === "buyer" ? d.sellerName : d.buyerName;
+  const lines: ChatLine[] = messages.map((m) => ({
+    id: m.id,
+    kind: m.senderId === null ? "sys" : m.senderId === me.id ? "me" : "them",
+    body: m.body,
+    photoUrl: m.hasPhoto ? `/api/photos/${m.id}` : null,
+    at: m.createdAt.toISOString(),
+  }));
+  const chat = canChat(d.stage);
+
+  return (
+    <>
+      {paid && d.role === "buyer" && (
+        <p className="banner" role="status">
+          {d.stage === "confirmed" ? "Payment received. Updating the deal…" : "Payment received. Yabe holds the money until you have the item."}
+        </p>
+      )}
+      <Link href="/deals" className="who">← All deals</Link>
+      <div className="deal">
+        <Chat
+          dealId={d.id}
+          otherName={otherName}
+          lines={lines}
+          canSend={chat.ok}
+          closedReason={chat.ok ? undefined : chat.reason}
+        />
+        <aside className="dpanel">
+          <div className="art">
+            <CategoryArt category={d.category} />
+            <div className="price">{formatMoney(d.priceCents)}</div>
+          </div>
+          <div className="pbody">
+            <div>
+              <h2>
+                <Link href={`/listings/${d.listingId}`} style={{ textDecoration: "none" }}>{d.title}</Link>
+              </h2>
+              <div className="who2">
+                <span>Buyer <b>{d.buyerName}</b></span>
+                <span>Seller <b>{d.sellerName}</b></span>
+              </div>
+            </div>
+            <Steps d={d} />
+            <DealActions d={d} otherName={otherName} x={extras} />
+            <Summary d={d} />
+          </div>
+        </aside>
+      </div>
+    </>
+  );
+}
+
+function Steps({ d }: { d: DealView }) {
+  const now = currentStep(d);
+  return (
+    <ol className="steps">
+      {stepsFor(d.priceCents, d.category).map((s, i) => {
+        const done = i < now;
+        const extra =
+          i === 1 && d.stage === "talking"
+            ? ` · buyer ${d.buyerConfirmed ? "✓" : "waiting"}, seller ${d.sellerConfirmed ? "✓" : "waiting"}`
+            : "";
+        return (
+          <li key={s.title} className={done ? "done" : i === now ? "now" : ""} aria-current={i === now ? "step" : undefined}>
+            <span className="dot">{done ? "✓" : i + 1}</span>
+            <div>
+              <b>{s.title}</b>
+              <small>{s.detail}{extra}</small>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+type Extras = { hasYabeLabel: boolean; trackingUrl: string | null; savedFrom: Address | null };
+
+function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: Extras }) {
+  const fields = { dealId: d.id };
+  const f = facts(d);
+  const pickup = isPickupOnly(d.category);
+  const total = buyerTotal(d.priceCents, d.shippingCents);
+  const stack = (children: React.ReactNode) => <div style={{ display: "grid", gap: 8 }}>{children}</div>;
+  const wait = (text: string) => <button className="btn wide" disabled>{text}</button>;
+
+  switch (d.stage) {
+    case "cancelled":
+      return <p className="note">This deal was cancelled. The listing went back on the wanted board.</p>;
+
+    case "talking": {
+      if (d.counterCents !== null) {
+        const was = formatMoney(d.priceCents);
+        const now = formatMoney(d.counterCents);
+        return d.role === "buyer"
+          ? stack(
+              <>
+                <p className="note"><b>{otherName} countered at {now}</b> (your price was {was}).</p>
+                <ActionButton action={acceptCounterAction} fields={fields} label={`Accept ${now}`} />
+                <small className="who">
+                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the 3% protection fee.
+                </small>
+                <ActionButton action={declineCounterAction} fields={fields} label={`Decline, keep ${was}`} className="btn ghost wide" />
+              </>,
+            )
+          : stack(
+              <>
+                {wait(`Your counter of ${now} is waiting for ${otherName}`)}
+                <CounterForm dealId={d.id} label="Change my counter" />
+              </>,
+            );
+      }
+      const iConfirmed = d.role === "buyer" ? d.buyerConfirmed : d.sellerConfirmed;
+      const theyConfirmed = d.role === "buyer" ? d.sellerConfirmed : d.buyerConfirmed;
+      if (iConfirmed) {
+        return stack(
+          <>
+            {wait(`You confirmed. Waiting for ${otherName}`)}
+            <ActionButton action={undoConfirmAction} fields={fields} label="Undo my confirm" className="btn ghost wide" />
+          </>,
+        );
+      }
+      const verdict = canConfirm(f, d.role);
+      const needsPhoto = d.role === "seller" && isHighValue(d.priceCents) && !d.sellerSentPhoto;
+      const needsPayouts = d.role === "seller" && !d.sellerPayoutsReady;
+      return stack(
+        <>
+          <ActionButton
+            action={confirmAction}
+            fields={fields}
+            disabled={!verdict.ok}
+            label={`Confirm deal at ${formatMoney(d.priceCents)}`}
+          />
+          {needsPhoto && <small className="who">Over $500: send at least one photo of the item before you confirm.</small>}
+          {needsPayouts && (
+            <small className="who">
+              <Link href="/payouts">Set up payouts</Link> before you confirm, so Yabe can pay you.
+            </small>
+          )}
+          {d.role === "buyer" && <small className="who">After you both confirm, you pay and Yabe holds the money.</small>}
+          {theyConfirmed && <small className="who">{otherName} already confirmed.</small>}
+          {d.role === "seller" && <CounterForm dealId={d.id} label="Counter with another price" />}
+          <ActionButton
+            action={backOutAction}
+            fields={fields}
+            label="Back out"
+            className="btn ghost wide"
+            confirmText="Back out of this deal? The listing goes back on the wanted board."
+          />
+        </>,
+      );
+    }
+
+    case "confirmed":
+      return d.role === "buyer"
+        ? stack(
+            <>
+              <ActionButton action={payAction} fields={fields} label={`Pay ${formatMoney(total)}`} pendingLabel="Opening secure checkout…" />
+              <small className="who">Secure checkout by Stripe. Yabe holds the money until you have the item.</small>
+            </>,
+          )
+        : wait(`Waiting for ${otherName} to pay`);
+
+    case "paid": {
+      const by = d.paidAt ? shortDate(shipDeadline(d.paidAt)) : "";
+      if (d.role === "seller") {
+        return stack(
+          <>
+            <p className="note"><b>{d.buyerName} paid.</b> {pickup ? "Meet up and hand it over" : "Ship it"} by {by}.</p>
+            {pickup ? (
+              <ActionButton action={handOverAction} fields={fields} label="Mark handed over" confirmText="Confirm you handed the item to the buyer?" />
+            ) : shippoConfigured() ? (
+              <LabelForm dealId={d.id} saved={x.savedFrom} signature={isHighValue(d.priceCents)} />
+            ) : (
+              <ShipForm dealId={d.id} />
+            )}
+          </>,
+        );
+      }
+      return stack(
+        <>
+          {wait(`Waiting for ${otherName} to ${pickup ? "meet up" : "ship"} (by ${by})`)}
+          {canCancelUnshipped(f, "buyer").ok && (
+            <ActionButton
+              action={cancelUnshippedAction}
+              fields={fields}
+              label="Cancel and get a full refund"
+              className="btn ghost wide"
+              confirmText="The seller missed the shipping deadline. Cancel and refund everything you paid?"
+            />
+          )}
+        </>,
+      );
+    }
+
+    case "shipped":
+    case "delivered": {
+      const inTransit = d.stage === "shipped";
+      const until = d.deliveredAt ? shortDate(disputeDeadline(d.deliveredAt)) : null;
+      const status = inTransit ? `In transit · ${d.carrier} ${d.trackingNumber}` : `Delivered${until ? ` · problem window ends ${until}` : ""}`;
+      if (d.role === "seller") {
+        return stack(
+          <>
+            {wait(status)}
+            {inTransit && x.hasYabeLabel && (
+              <a className="btn ghost wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
+                Print the label again
+              </a>
+            )}
+            <small className="who">
+              You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : "3 days after delivery"} if no problem is reported.
+            </small>
+            <TestTools d={d} />
+          </>,
+        );
+      }
+      return stack(
+        <>
+          {inTransit && (
+            <p className="note">
+              On its way: {d.carrier} tracking{" "}
+              {x.trackingUrl ? <a href={x.trackingUrl} target="_blank" rel="noreferrer">{d.trackingNumber}</a> : d.trackingNumber}.
+            </p>
+          )}
+          <ActionButton
+            action={confirmReceiptAction}
+            fields={fields}
+            className="btn wide"
+            label={`It's as described, pay ${otherName}`}
+            confirmText={`Release ${formatMoney(d.priceCents)} to ${otherName}? Only do this once you have the item and it's as described.`}
+          />
+          {canReportProblem(f, "buyer").ok && <ProblemForm dealId={d.id} />}
+          <TestTools d={d} />
+        </>,
+      );
+    }
+
+    case "disputed":
+      return (
+        <p className="note">
+          <b>Problem reported.</b> Yabe is reviewing the chat and photos, and the money stays on hold. If a return is
+          needed, whoever is at fault pays for it.
+        </p>
+      );
+
+    case "completed":
+      return (
+        <p className="note">
+          <b>Deal complete.</b>{" "}
+          {d.role === "seller" ? `${formatMoney(sellerPayout(d.priceCents))} was sent to your payout account.` : "Enjoy it!"}
+        </p>
+      );
+  }
+}
+
+/** Shortcuts for trying the flow in test mode. Hidden unless YABE_TEST_TOOLS=true. */
+function TestTools({ d }: { d: DealView }) {
+  if (!testTools()) return null;
+  const fields = { dealId: d.id };
+  return d.stage === "shipped" ? (
+    <ActionButton action={testDeliverAction} fields={fields} className="btn ghost wide" label="Test mode: carrier marks delivered" />
+  ) : d.stage === "delivered" ? (
+    <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label="Test mode: skip ahead 3 days" />
+  ) : null;
+}
+
+function Summary({ d }: { d: DealView }) {
+  const pickup = isPickupOnly(d.category);
+  if (d.role === "buyer") {
+    return (
+      <>
+        <div className="sum">
+          <span>Item price</span><span>{formatMoney(d.priceCents)}</span>
+          <span>{pickup ? "Local pickup" : "Shipping"}</span>
+          <span>{pickup || d.shippingCents > 0 ? formatMoney(d.shippingCents) : "Not charged yet"}</span>
+          <span>Buyer protection (3%)</span><span>{formatMoney(buyerProtectionFee(d.priceCents))}</span>
+          <span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span>
+        </div>
+        {isHighValue(d.priceCents) && !pickup && (
+          <p className="who" style={{ margin: 0 }}>Over $500: delivery needs your signature.</p>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="sum">
+        <span>Agreed price</span><span>{formatMoney(d.priceCents)}</span>
+        <span>Yabe fee (8%)</span><span>−{formatMoney(sellerFee(d.priceCents))}</span>
+        <span className="t">You get</span><span className="t">{formatMoney(sellerPayout(d.priceCents))}</span>
+      </div>
+      <p className="who" style={{ margin: 0 }}>
+        {pickup
+          ? `Local pickup only. Meet ${d.buyerName} near ZIP ${d.shipToZip}.`
+          : `${d.buyerName} pays shipping to ZIP ${d.shipToZip}. Yabe gives you a prepaid label${isHighValue(d.priceCents) ? ", with signature required on delivery" : ""}.`}
+      </p>
+    </>
+  );
+}
