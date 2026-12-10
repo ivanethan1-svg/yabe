@@ -58,6 +58,7 @@ const fakeStripe = {
 vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
 
 // A stand-in for Shippo.
+const cheapestRate = vi.fn<(opts: unknown) => Promise<number>>(async () => 13_96);
 let carrierStatus = "TRANSIT";
 let shippoOn = false;
 const buyLabel = vi.fn<(opts: unknown) => Promise<object>>(async () => ({
@@ -74,6 +75,7 @@ vi.mock("@/lib/shippo", () => ({
   buyLabel: (o: unknown) => buyLabel(o),
   labelUrl: async () => "https://shippo.test/label.pdf",
   trackingStatus: async () => carrierStatus,
+  cheapestRateCents: (o: unknown) => cheapestRate(o),
   LabelError: class extends Error {},
 }));
 
@@ -634,7 +636,7 @@ describe("settling problems: partial refunds and returns", () => {
       carrierStatus = "DELIVERED";
       await payments.onTrackingUpdate("9400100000000000000099");
       expect(await stage(dealId)).toBe("refunded");
-      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 115_00 - 7_50 });
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 117_75 - 7_50 }) // $100 + $14.75 live shipping quote + $3;
       expect(called("transfers.create")).toHaveLength(0);
     } finally {
       shippoOn = false;
@@ -651,7 +653,7 @@ describe("settling problems: partial refunds and returns", () => {
       });
       await payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "seller" }, "Not as described; seller at fault.");
       await payments.finishReturn(dealId);
-      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 115_00 });
+      expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 117_75 });
     } finally {
       shippoOn = false;
     }
@@ -718,5 +720,26 @@ describe("suspending a member", () => {
     await expect(admin.suspendMember("staff", "staff")).rejects.toThrow(/yourself/);
     await admin.unsuspendMember("maya");
     expect(await admin.suspendedEmail("maya@example.com")).toBe(false);
+  });
+});
+
+describe("shipping quotes", () => {
+  it("are the live carrier rate plus 5%, with the table as a fallback", async () => {
+    shippoOn = true;
+    try {
+      const l = await createListing("maya", base);
+      const dealId = await acceptListing(l, "jordan", "94103");
+      expect((await getDealForUser(dealId, "maya"))!.shippingCents).toBe(14_75); // $13.96 + 5% = $14.66, up to the quarter
+      expect(cheapestRate.mock.calls.at(-1)![0]).toMatchObject({ fromZip: "94103", toZip: "60614", signature: false });
+
+      cheapestRate.mockRejectedValueOnce(new Error("Shippo is down"));
+      const other = await acceptListing(await createListing("maya", base), "jordan", "60614");
+      expect((await getDealForUser(other, "maya"))!.shippingCents).toBe(12_00); // the table estimate
+
+      await acceptListing(await createListing("maya", { ...base, price: 650 }), "jordan", "60614");
+      expect(cheapestRate.mock.calls.at(-1)![0]).toMatchObject({ signature: true });
+    } finally {
+      shippoOn = false;
+    }
   });
 });

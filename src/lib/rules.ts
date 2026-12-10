@@ -52,6 +52,16 @@ export const HIGH_VALUE_CENTS = 500_00;
  * charges for signature confirmation through Shippo.
  */
 export const SIGNATURE_FEE_CENTS = 4_00;
+/**
+ * Yabe's shipping quote is the carrier's live rate plus this cushion, so small
+ * differences when the real label is bought (address details, fuel surcharges)
+ * don't come out of Yabe's pocket (Ethan, Dec 10).
+ */
+export const SHIPPING_CUSHION_RATE = 0.05;
+
+/** Yabe ships within the United States only (Ethan, Dec 10). */
+export const SHIPS_TO_COUNTRIES = ["US"] as const;
+
 /** Days the buyer has to report a problem after delivery, and before the automatic payout. */
 export const DISPUTE_WINDOW_DAYS = 3;
 
