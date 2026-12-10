@@ -70,6 +70,19 @@ export function canHandOver(d: DealFacts, role: Role): Verdict {
 
 export function canMarkDelivered(d: DealFacts): Verdict {
   if (d.stage !== "shipped") return no("Only a shipped item can be delivered.");
+  if (isPickupOnly(d.category)) return no("For a local pickup, the buyer confirms they picked it up.");
+  return ok;
+}
+
+/**
+ * Local pickup: after the seller marks it handed over, the buyer confirms they
+ * have it. Only then does the 3-day problem window (and the payout clock) start,
+ * so a seller can't start it alone.
+ */
+export function canConfirmPickup(d: DealFacts, role: Role): Verdict {
+  if (role !== "buyer") return no("Only the buyer confirms the pickup.");
+  if (!isPickupOnly(d.category)) return no("This item ships; delivery is tracked by the carrier.");
+  if (d.stage !== "shipped") return no("The seller hasn't marked it handed over yet.");
   return ok;
 }
 
@@ -171,9 +184,9 @@ export function stepsFor(priceCents: number, category: string): Step[] {
     { title: "Chat and swap photos", detail: "Agree on condition and details" + (big ? ". Over $500 needs photo proof" : "") },
     { title: "Both confirm", detail: "Buyer is charged, Yabe holds the money" },
     pickup
-      ? { title: "Local pickup", detail: "Meet up and hand it over" }
+      ? { title: "Local pickup", detail: "Meet up; the buyer confirms they picked it up" }
       : { title: "Seller ships", detail: big ? "Prepaid label, signature on delivery" : "Prepaid label, tracking in chat" },
-    { title: "Delivered", detail: "Buyer has 3 days to report a problem" },
+    { title: pickup ? "Picked up" : "Delivered", detail: "Buyer has 3 days to report a problem" },
     { title: "Seller paid", detail: "When the buyer OKs it, or 3 days after delivery" },
   ];
 }
@@ -208,3 +221,13 @@ export const STAGE_LABEL: Record<DealStage, string> = {
   completed: "Complete",
   cancelled: "Cancelled",
 };
+
+/** The stage label, worded for local pickups where they differ. */
+export function stageLabel(stage: DealStage, category: string) {
+  if (isPickupOnly(category)) {
+    if (stage === "paid") return "Waiting for pickup";
+    if (stage === "shipped") return "Handed over, buyer to confirm";
+    if (stage === "delivered") return "Picked up";
+  }
+  return STAGE_LABEL[stage];
+}
