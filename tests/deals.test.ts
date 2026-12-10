@@ -4,8 +4,10 @@ import { db } from "@/db";
 import { listing, user } from "@/db/schema";
 import {
   acceptListing,
+  answerCounter,
   backOut,
   confirmDeal,
+  counterOffer,
   DealError,
   getDealForUser,
   getMessages,
@@ -100,6 +102,35 @@ describe("deals", () => {
     await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
     await sendMessage(dealId, "jordan", { photoKey: "deals/x/seller.jpg" });
     await expect(confirmDeal(dealId, "jordan")).resolves.toEqual({ bothConfirmed: false });
+  });
+
+  it("seller counters; buyer accepting changes the price and resets confirmations", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
+    await confirmDeal(dealId, "maya");
+    await expect(counterOffer(dealId, "maya", 120_00)).rejects.toThrow(/Only the seller/);
+    await counterOffer(dealId, "jordan", 120_00);
+    let d = (await getDealForUser(dealId, "maya"))!;
+    expect(d).toMatchObject({ counterCents: 120_00, priceCents: 95_00, buyerConfirmed: false });
+    await expect(confirmDeal(dealId, "maya")).rejects.toThrow(/counter/);
+
+    await answerCounter(dealId, "maya", true);
+    d = (await getDealForUser(dealId, "maya"))!;
+    expect(d).toMatchObject({ counterCents: null, priceCents: 120_00 });
+    expect((await getMessages(dealId)).at(-1)?.body).toContain("price is now $120");
+    await confirmDeal(dealId, "maya");
+    expect(await confirmDeal(dealId, "jordan")).toEqual({ bothConfirmed: true });
+  });
+
+  it("buyer declining keeps the original price; a counter over $500 brings in the photo rule", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
+    await counterOffer(dealId, "jordan", 600_00);
+    await answerCounter(dealId, "maya", false);
+    expect((await getDealForUser(dealId, "maya"))).toMatchObject({ priceCents: 95_00, counterCents: null });
+    await expect(answerCounter(dealId, "maya", true)).rejects.toThrow(/no counter/);
+
+    await counterOffer(dealId, "jordan", 600_00);
+    await answerCounter(dealId, "maya", true);
+    await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
   });
 
   it("backing out cancels the deal and reopens the listing for other sellers", async () => {

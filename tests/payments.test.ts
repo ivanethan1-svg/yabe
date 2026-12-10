@@ -141,6 +141,24 @@ describe("buyer pays", () => {
     expect(called("transfers.create")).toHaveLength(0); // held, not paid out
   });
 
+  it("charges and pays out on an accepted counter-offer price", async () => {
+    const l = await createListing("maya", base);
+    const dealId = await acceptListing(l, "jordan", "60614");
+    const { counterOffer, answerCounter } = await import("@/lib/deals");
+    await counterOffer(dealId, "jordan", 90_00);
+    await answerCounter(dealId, "maya", true);
+    await confirmDeal(dealId, "maya");
+    await confirmDeal(dealId, "jordan");
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
+    expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 2_70]);
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    await payments.onCheckoutCompleted(p.checkoutSessionId);
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.confirmReceipt(dealId, "maya");
+    expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 82_80 }); // $90 - 8%
+  });
+
   it("refunds a second payment for an already-paid deal", async () => {
     const { dealId } = await confirmedDeal();
     await payments.startCheckout(dealId, "maya", "https://yabe.test");

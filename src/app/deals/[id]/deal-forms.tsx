@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { buyLabelAction, markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
+import { buyLabelAction, counterAction, markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
 
 export function ShipForm({ dealId }: { dealId: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(markShippedAction, {});
@@ -89,6 +89,34 @@ export function LabelForm({ dealId, saved, signature }: { dealId: string; saved:
       </small>
       {state.error && <p className="alert" role="alert">{state.error}</p>}
       <button type="button" className="btn ghost wide" onClick={() => setManual(true)}>I&apos;ll ship it myself</button>
+    </form>
+  );
+}
+
+/** Seller proposes a different price. */
+export function CounterForm({ dealId, label }: { dealId: string; label: string }) {
+  const [open, setOpen] = useState(false);
+  const [state, run, pending] = useActionState<FormState, FormData>(counterAction, {});
+  if (!open) {
+    return (
+      <button className="btn ghost wide" onClick={() => setOpen(true)}>
+        {label}
+      </button>
+    );
+  }
+  return (
+    <form action={run} style={{ display: "grid", gap: 10 }}>
+      <input type="hidden" name="dealId" value={dealId} />
+      <label>
+        Your price
+        <div className="pin">
+          <b>$</b>
+          <input name="price" type="number" min={1} step={1} required inputMode="numeric" autoFocus defaultValue={state.values?.price} />
+        </div>
+      </label>
+      <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Send counter-offer"}</button>
+      <button type="button" className="btn ghost wide" onClick={() => setOpen(false)}>Never mind</button>
+      {state.error && <p className="alert" role="alert">{state.error}</p>}
     </form>
   );
 }

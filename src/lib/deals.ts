@@ -5,9 +5,11 @@ import { db } from "@/db";
 import { deal, listing, message, user, type Deal, type DealStage } from "@/db/schema";
 import {
   canAccept,
+  canAnswerCounter,
   canBackOut,
   canChat,
   canConfirm,
+  canCounter,
   canUndoConfirm,
   completesConfirm,
   type DealFacts,
@@ -41,6 +43,7 @@ export type DealView = {
   sellerConfirmed: boolean;
   sellerSentPhoto: boolean;
   sellerPayoutsReady: boolean;
+  counterCents: number | null;
   shippingCents: number;
   paidAt: Date | null;
   shippedAt: Date | null;
@@ -66,6 +69,7 @@ const dealColumns = {
   buyerConfirmedAt: deal.buyerConfirmedAt,
   sellerConfirmedAt: deal.sellerConfirmedAt,
   sellerPayoutsReady: sellerUser.payoutsEnabled,
+  counterCents: deal.counterCents,
   shippingCents: deal.shippingCents,
   paidAt: deal.paidAt,
   shippedAt: deal.shippedAt,
@@ -196,6 +200,7 @@ export async function lockDeal(tx: Tx, dealId: string, userId: string | null) {
     category: extra.category,
     paidAt: d.paidAt,
     deliveredAt: d.deliveredAt,
+    counterCents: d.counterCents,
   };
   const role: Role = d.buyerId === userId ? "buyer" : "seller";
   return { d, facts, role };
@@ -278,6 +283,45 @@ export async function confirmDeal(dealId: string, userId: string): Promise<Confi
         (both ? " Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery." : ""),
     );
     return { bothConfirmed: both };
+  });
+}
+
+/** The seller counters with another whole-dollar price. Clears any confirmations. */
+export async function counterOffer(dealId: string, sellerId: string, cents: number) {
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
+    check(canCounter(facts, role, cents));
+    await tx
+      .update(deal)
+      .set({ counterCents: cents, buyerConfirmedAt: null, sellerConfirmedAt: null, updatedAt: new Date() })
+      .where(eq(deal.id, d.id));
+    await note(
+      tx,
+      d.id,
+      `${await nameOf(tx, sellerId)} countered at ${formatMoney(cents)} (was ${formatMoney(d.priceCents)}). ` +
+        `${await nameOf(tx, d.buyerId)} can accept or decline.`,
+    );
+  });
+}
+
+/** The buyer accepts or declines the pending counter-offer. Accepting makes it the deal price. */
+export async function answerCounter(dealId: string, buyerId: string, accept: boolean) {
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
+    check(canAnswerCounter(facts, role));
+    const counter = d.counterCents!;
+    const patch = accept
+      ? { priceCents: counter, counterCents: null, buyerConfirmedAt: null, sellerConfirmedAt: null }
+      : { counterCents: null };
+    await tx.update(deal).set({ ...patch, updatedAt: new Date() }).where(eq(deal.id, d.id));
+    const name = await nameOf(tx, buyerId);
+    await note(
+      tx,
+      d.id,
+      accept
+        ? `${name} accepted the counter. The price is now ${formatMoney(counter)}. Both sides confirm when ready.`
+        : `${name} declined the counter of ${formatMoney(counter)}. The price stays ${formatMoney(d.priceCents)}.`,
+    );
   });
 }
 

@@ -1,5 +1,5 @@
 import type { DealStage } from "@/db/schema";
-import { DISPUTE_WINDOW_DAYS, isHighValue, isPickupOnly, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
+import { DISPUTE_WINDOW_DAYS, MAX_PRICE_CENTS, MIN_PRICE_CENTS, isHighValue, isPickupOnly, SHIP_WITHIN_BUSINESS_DAYS } from "./rules";
 
 // Pure rules for what each side may do at each point in a deal.
 // The database layer (deals.ts) calls these, then applies the change atomically.
@@ -18,6 +18,8 @@ export type DealFacts = {
   category: string;
   paidAt: Date | null;
   deliveredAt: Date | null;
+  /** A seller counter-offer waiting for the buyer, in cents. */
+  counterCents: number | null;
 };
 
 export type Verdict = { ok: true } | { ok: false; reason: string };
@@ -33,6 +35,7 @@ export function canAccept(l: { status: string; buyerId: string }, sellerId: stri
 
 export function canConfirm(d: DealFacts, role: Role): Verdict {
   if (d.stage !== "talking") return no("This deal is past the confirm step.");
+  if (d.counterCents !== null) return no("Answer the counter-offer first.");
   if (role === "buyer" ? d.buyerConfirmed : d.sellerConfirmed) return no("You already confirmed.");
   if (role === "seller" && isHighValue(d.priceCents) && !d.sellerSentPhoto) {
     return no("Over $500: send at least one photo of the item before you confirm.");
@@ -121,6 +124,22 @@ export function canCancelUnshipped(d: DealFacts, role: Role, now = new Date()): 
 export function canUndoConfirm(d: DealFacts, role: Role): Verdict {
   if (d.stage !== "talking") return no("Both sides already confirmed, so this can't be undone.");
   if (!(role === "buyer" ? d.buyerConfirmed : d.sellerConfirmed)) return no("You haven't confirmed yet.");
+  return ok;
+}
+
+/** The seller proposes a different price while chatting. A new counter replaces a pending one. */
+export function canCounter(d: DealFacts, role: Role, cents: number): Verdict {
+  if (role !== "seller") return no("Only the seller can make a counter-offer.");
+  if (d.stage !== "talking") return no("The price is locked once both sides confirm.");
+  if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Use a whole-dollar price.");
+  if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no("Counter between $1 and $50,000.");
+  if (cents === d.priceCents) return no("That's already the price.");
+  return ok;
+}
+
+export function canAnswerCounter(d: DealFacts, role: Role): Verdict {
+  if (role !== "buyer") return no("Only the buyer can answer a counter-offer.");
+  if (d.stage !== "talking" || d.counterCents === null) return no("There's no counter-offer to answer.");
   return ok;
 }
 

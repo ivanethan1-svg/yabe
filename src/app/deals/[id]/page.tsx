@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  acceptCounterAction,
   backOutAction,
+  declineCounterAction,
   cancelUnshippedAction,
   confirmAction,
   confirmReceiptAction,
@@ -30,7 +32,7 @@ import { buyerProtectionFee, buyerTotal, formatMoney, sellerFee, sellerPayout } 
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
-import { LabelForm, ProblemForm, ShipForm } from "./deal-forms";
+import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
 import { shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
@@ -156,6 +158,27 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       return <p className="note">This deal was cancelled. The listing went back on the wanted board.</p>;
 
     case "talking": {
+      if (d.counterCents !== null) {
+        const was = formatMoney(d.priceCents);
+        const now = formatMoney(d.counterCents);
+        return d.role === "buyer"
+          ? stack(
+              <>
+                <p className="note"><b>{otherName} countered at {now}</b> (your price was {was}).</p>
+                <ActionButton action={acceptCounterAction} fields={fields} label={`Accept ${now}`} />
+                <small className="who">
+                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the 3% protection fee.
+                </small>
+                <ActionButton action={declineCounterAction} fields={fields} label={`Decline, keep ${was}`} className="btn ghost wide" />
+              </>,
+            )
+          : stack(
+              <>
+                {wait(`Your counter of ${now} is waiting for ${otherName}`)}
+                <CounterForm dealId={d.id} label="Change my counter" />
+              </>,
+            );
+      }
       const iConfirmed = d.role === "buyer" ? d.buyerConfirmed : d.sellerConfirmed;
       const theyConfirmed = d.role === "buyer" ? d.sellerConfirmed : d.buyerConfirmed;
       if (iConfirmed) {
@@ -185,6 +208,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           )}
           {d.role === "buyer" && <small className="who">After you both confirm, you pay and Yabe holds the money.</small>}
           {theyConfirmed && <small className="who">{otherName} already confirmed.</small>}
+          {d.role === "seller" && <CounterForm dealId={d.id} label="Counter with another price" />}
           <ActionButton
             action={backOutAction}
             fields={fields}

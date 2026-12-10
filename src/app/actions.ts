@@ -22,6 +22,8 @@ import {
 } from "@/lib/payments";
 import {
   acceptListing,
+  answerCounter,
+  counterOffer,
   backOut,
   confirmDeal,
   DealError,
@@ -144,6 +146,21 @@ export async function sendMessageAction(_prev: FormState, form: FormData): Promi
   if (!body) return {};
   if (body.length > 2000) return { error: "Keep messages under 2,000 characters." };
   return dealStep(form, (dealId, userId) => sendMessage(dealId, userId, { body }));
+}
+
+export async function counterAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dollars = Number(String(form.get("price") ?? "").trim());
+  if (!Number.isFinite(dollars) || dollars <= 0) return { error: "Enter a price.", values: formValues(form) };
+  const result = await dealStep(form, (dealId, userId) => counterOffer(dealId, userId, Math.round(dollars * 100)));
+  return result.error ? { ...result, values: formValues(form) } : result;
+}
+
+export async function acceptCounterAction(_prev: FormState, form: FormData) {
+  return dealStep(form, (dealId, userId) => answerCounter(dealId, userId, true));
+}
+
+export async function declineCounterAction(_prev: FormState, form: FormData) {
+  return dealStep(form, (dealId, userId) => answerCounter(dealId, userId, false));
 }
 
 export async function confirmAction(_prev: FormState, form: FormData) {

@@ -20,6 +20,7 @@ const talking: DealFacts = {
   category: "Sneakers",
   paidAt: null,
   deliveredAt: null,
+  counterCents: null,
 };
 
 describe("deal rules", () => {
@@ -82,5 +83,21 @@ describe("deadlines", () => {
     expect(canReportProblem(d, "buyer", new Date("2026-12-13T11:00:00Z")).ok).toBe(true);
     expect(canReportProblem(d, "buyer", new Date("2026-12-13T13:00:00Z")).ok).toBe(false);
     expect(autoReleaseDue(d, new Date("2026-12-13T13:00:00Z"))).toBe(true);
+  });
+});
+
+describe("counter-offers", () => {
+  it("only the seller counters, in whole dollars, while chatting", async () => {
+    const { canCounter, canAnswerCounter, canConfirm } = await import("@/lib/deal-rules");
+    expect(canCounter(talking, "seller", 110_00).ok).toBe(true);
+    expect(canCounter(talking, "buyer", 110_00).ok).toBe(false);
+    expect(canCounter(talking, "seller", 110_50).ok).toBe(false);
+    expect(canCounter(talking, "seller", 95_00).ok).toBe(false); // same price
+    expect(canCounter({ ...talking, stage: "confirmed" }, "seller", 110_00).ok).toBe(false);
+    const pending = { ...talking, counterCents: 110_00 };
+    expect(canAnswerCounter(pending, "buyer").ok).toBe(true);
+    expect(canAnswerCounter(pending, "seller").ok).toBe(false);
+    expect(canAnswerCounter(talking, "buyer").ok).toBe(false);
+    expect(canConfirm(pending, "buyer")).toMatchObject({ ok: false, reason: expect.stringContaining("counter") });
   });
 });

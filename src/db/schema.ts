@@ -168,9 +168,11 @@ export const deal = pgTable(
     sellerId: text("seller_id")
       .notNull()
       .references(() => user.id),
-    /** The listing price when the seller accepted. Later edits to the listing don't change it. */
+    /** The agreed price: the listing price when the seller accepted, or an accepted counter-offer. */
     priceCents: integer("price_cents").notNull(),
     stage: dealStage("stage").notNull().default("talking"),
+    /** A seller's counter-offer waiting for the buyer's answer, in cents. Null when none is pending. */
+    counterCents: integer("counter_cents"),
     buyerConfirmedAt: timestamp("buyer_confirmed_at"),
     sellerConfirmedAt: timestamp("seller_confirmed_at"),
     confirmedAt: timestamp("confirmed_at"),
