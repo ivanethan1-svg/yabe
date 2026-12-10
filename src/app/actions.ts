@@ -5,7 +5,9 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
+import { requireAdmin } from "@/lib/admin";
 import { auth } from "@/lib/auth";
+import { emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
   buyYabeLabel,
@@ -17,6 +19,7 @@ import {
   payoutSetupLink,
   refreshPayoutStatus,
   reportProblem,
+  resolveDispute,
   skipDisputeWindow,
   startCheckout,
 } from "@/lib/payments";
@@ -62,8 +65,12 @@ export async function signUp(_prev: FormState, form: FormData): Promise<FormStat
   if (!(await allowAttempt(`sign-up:ip:${await clientIp()}`, 5, 60 * 60))) {
     return { error: TOO_MANY, values: formValues(form) };
   }
+  const next = safeNext(form.get("next"));
   try {
-    await auth.api.signUpEmail({ body: parsed.data, headers: await headers() });
+    await auth.api.signUpEmail({
+      body: { ...parsed.data, callbackURL: `/verified?next=${encodeURIComponent(next)}` },
+      headers: await headers(),
+    });
   } catch (e) {
     if (e instanceof APIError) {
       const msg = e.body?.code === "USER_ALREADY_EXISTS" || /exist/i.test(e.message)
@@ -73,7 +80,9 @@ export async function signUp(_prev: FormState, form: FormData): Promise<FormStat
     }
     throw e;
   }
-  redirect(safeNext(form.get("next")));
+  // With email confirmation on, the account can't be used until the link in the email is clicked.
+  if (emailConfigured()) redirect(`/check-email?email=${encodeURIComponent(parsed.data.email)}`);
+  redirect(next);
 }
 
 export async function signIn(_prev: FormState, form: FormData): Promise<FormState> {
@@ -84,14 +93,48 @@ export async function signIn(_prev: FormState, form: FormData): Promise<FormStat
   const okIp = await allowAttempt(`sign-in:ip:${await clientIp()}`, 20, 15 * 60);
   if (!okEmail || !okIp) return { error: TOO_MANY, values: formValues(form) };
   try {
-    await auth.api.signInEmail({ body: { email, password }, headers: await headers() });
+    const callbackURL = `/verified?next=${encodeURIComponent(safeNext(form.get("next")))}`;
+    await auth.api.signInEmail({ body: { email, password, callbackURL }, headers: await headers() });
   } catch (e) {
+    if (e instanceof APIError && e.body?.code === "EMAIL_NOT_VERIFIED") {
+      return {
+        error: "Confirm your email first. We just sent you a new link: check your inbox (and spam folder).",
+        values: formValues(form),
+      };
+    }
     if (e instanceof APIError) {
       return { error: "That email and password don't match.", values: formValues(form) };
     }
     throw e;
   }
   redirect(safeNext(form.get("next")));
+}
+
+export async function forgotPassword(_prev: FormState, form: FormData): Promise<FormState & { sent?: boolean }> {
+  const email = String(form.get("email") ?? "").trim().toLowerCase();
+  if (!z.email().safeParse(email).success) return { error: "Enter a valid email address.", values: formValues(form) };
+  if (!emailConfigured()) return { error: "Password reset emails aren't switched on yet. Contact Yabe support." };
+  const okEmail = await allowAttempt(`reset:email:${email}`, 3, 60 * 60);
+  const okIp = await allowAttempt(`reset:ip:${await clientIp()}`, 10, 60 * 60);
+  if (!okEmail || !okIp) return { error: TOO_MANY, values: formValues(form) };
+  // Same answer whether or not an account exists, so nobody can check who has one.
+  await auth.api.requestPasswordReset({ body: { email, redirectTo: "/reset-password" }, headers: await headers() });
+  return { sent: true };
+}
+
+export async function resetPassword(_prev: FormState, form: FormData): Promise<FormState> {
+  const token = String(form.get("token") ?? "");
+  const password = String(form.get("password") ?? "");
+  if (password.length < 8) return { error: "Use at least 8 characters for your password." };
+  if (password.length > 128) return { error: "Use at most 128 characters." };
+  if (!(await allowAttempt(`reset-use:ip:${await clientIp()}`, 10, 15 * 60))) return { error: TOO_MANY };
+  try {
+    await auth.api.resetPassword({ body: { token, newPassword: password }, headers: await headers() });
+  } catch (e) {
+    if (e instanceof APIError) return { error: "That reset link expired or was already used. Ask for a new one." };
+    throw e;
+  }
+  redirect("/sign-in?reset=1");
 }
 
 export async function signOut() {
@@ -133,6 +176,7 @@ async function dealStep(form: FormData, run: (dealId: string, userId: string) =>
     if (e instanceof DealError) return { error: e.message };
     throw e;
   }
+  flushEmailsSoon();
   revalidatePath(`/deals/${dealId}`);
   revalidatePath("/deals");
   revalidatePath("/");
@@ -149,6 +193,7 @@ export async function acceptListingAction(_prev: FormState, form: FormData): Pro
     if (e instanceof DealError) return { error: e.message, values: formValues(form) };
     throw e;
   }
+  flushEmailsSoon();
   revalidatePath("/");
   redirect(`/deals/${dealId}`);
 }
@@ -295,4 +340,31 @@ export async function testSkipWindowAction(_prev: FormState, form: FormData) {
     if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
     await skipDisputeWindow(dealId);
   });
+}
+
+// ---------------------------------------------------------------------------
+// Yabe staff
+// ---------------------------------------------------------------------------
+
+export async function resolveDisputeAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  const me = await requireAdmin(`/admin/disputes/${dealId}`);
+  const decision = form.get("decision");
+  const explanation = String(form.get("explanation") ?? "").trim();
+  if (decision !== "seller" && decision !== "buyer") return { error: "Choose who wins.", values: formValues(form) };
+  if (explanation.length < 10) {
+    return { error: "Explain the decision in a sentence or two. Both sides see it.", values: formValues(form) };
+  }
+  if (explanation.length > 1000) return { error: "Keep it under 1,000 characters.", values: formValues(form) };
+  try {
+    await resolveDispute(dealId, me.id, decision, explanation);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message, values: formValues(form) };
+    throw e;
+  }
+  flushEmailsSoon();
+  revalidatePath("/admin");
+  revalidatePath(`/admin/disputes/${dealId}`);
+  revalidatePath(`/deals/${dealId}`);
+  return {};
 }

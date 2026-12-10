@@ -150,9 +150,16 @@ export function canBackOut(d: DealFacts): Verdict {
   return ok;
 }
 
+/** Yabe staff settle a reported problem: pay the seller, or refund the buyer. */
+export function canResolveDispute(d: Pick<DealFacts, "stage">): Verdict {
+  if (d.stage !== "disputed") return no("This deal has no open problem to settle.");
+  return ok;
+}
+
 export function canChat(stage: DealStage): Verdict {
   if (stage === "cancelled") return no("This deal was cancelled.");
   if (stage === "completed") return no("This deal is complete.");
+  if (stage === "refunded") return no("This deal was refunded.");
   return ok;
 }
 
@@ -178,7 +185,7 @@ export function stepsFor(priceCents: number, category: string): Step[] {
   ];
 }
 
-/** Index of the current step in stepsFor(), or -1 for a cancelled deal. */
+/** Index of the current step in stepsFor(), or -1 for a cancelled or refunded deal. */
 export function currentStep(d: Pick<DealFacts, "stage" | "buyerConfirmed" | "sellerConfirmed">) {
   switch (d.stage) {
     case "talking":
@@ -194,6 +201,7 @@ export function currentStep(d: Pick<DealFacts, "stage" | "buyerConfirmed" | "sel
     case "completed":
       return 5;
     case "cancelled":
+    case "refunded":
       return -1;
   }
 }
@@ -207,4 +215,5 @@ export const STAGE_LABEL: Record<DealStage, string> = {
   disputed: "Problem reported",
   completed: "Complete",
   cancelled: "Cancelled",
+  refunded: "Refunded",
 };

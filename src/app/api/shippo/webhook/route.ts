@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { flushEmailsSoon } from "@/lib/email";
 import { onTrackingUpdate } from "@/lib/payments";
 
 /**
@@ -22,5 +23,6 @@ export async function POST(req: Request) {
       return new Response("Retry later", { status: 500 });
     }
   }
+  flushEmailsSoon();
   return Response.json({ received: true });
 }

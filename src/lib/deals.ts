@@ -15,7 +15,9 @@ import {
   type DealFacts,
   type Role,
 } from "./deal-rules";
+import { emailDealParty } from "./email";
 import { formatMoney } from "./money";
+import { allowAttempt } from "./rate-limit";
 import { isPickupOnly } from "./rules";
 import { isLocal, requoteForPrice, shippingQuoteCents } from "./shipping-quote";
 
@@ -246,6 +248,13 @@ export async function acceptListing(listingId: string, sellerId: string, shipFro
           : `Shipping from ZIP ${shipFromZip} is ${formatMoney(shippingCents)}, paid by the buyer. `) +
         "Swap photos and agree on details before confirming.",
     );
+    await emailDealParty(
+      tx,
+      d.id,
+      "buyer",
+      `${seller} accepted your offer`,
+      `${seller} accepted your offer of ${formatMoney(l.priceCents)}. Open the deal to chat, see photos and agree on the details.`,
+    );
     return d.id;
   });
 }
@@ -260,6 +269,22 @@ export async function sendMessage(
     check(canChat(d.stage));
     await tx.insert(message).values({ dealId, senderId: userId, ...content });
     await tx.update(deal).set({ updatedAt: new Date() }).where(eq(deal.id, dealId));
+    // At most one "new message" email per deal and person every 30 minutes, so a chat doesn't flood their inbox.
+    const other = d.buyerId === userId ? "seller" : "buyer";
+    const otherId = other === "buyer" ? d.buyerId : d.sellerId;
+    if (await allowAttempt(`email:chat:${dealId}:${otherId}`, 1, 30 * 60)) {
+      const name = await nameOf(tx, userId);
+      await emailDealParty(
+        tx,
+        dealId,
+        other,
+        `New message from ${name}`,
+        "photoKey" in content
+          ? `${name} sent you a photo.`
+          : `${name} wrote: "${content.body.length > 300 ? `${content.body.slice(0, 300)}…` : content.body}"`,
+        "Reply",
+      );
+    }
   });
 }
 
@@ -282,6 +307,24 @@ export async function confirmDeal(dealId: string, userId: string): Promise<Confi
       `${name} confirmed the deal at ${formatMoney(d.priceCents)}.` +
         (both ? " Both sides confirmed. Next, the buyer pays and Yabe holds the money until delivery." : ""),
     );
+    if (both) {
+      await emailDealParty(
+        tx,
+        d.id,
+        "buyer",
+        "Deal confirmed: time to pay",
+        `You and the seller both confirmed at ${formatMoney(d.priceCents)}. Pay to lock it in. Yabe holds the money until you have the item.`,
+        "Pay now",
+      );
+    } else {
+      await emailDealParty(
+        tx,
+        d.id,
+        role === "buyer" ? "seller" : "buyer",
+        `${name} confirmed the deal`,
+        `${name} confirmed the deal at ${formatMoney(d.priceCents)}. Confirm too when you're ready.`,
+      );
+    }
     return { bothConfirmed: both };
   });
 }
@@ -300,6 +343,13 @@ export async function counterOffer(dealId: string, sellerId: string, cents: numb
       d.id,
       `${await nameOf(tx, sellerId)} countered at ${formatMoney(cents)} (was ${formatMoney(d.priceCents)}). ` +
         `${await nameOf(tx, d.buyerId)} can accept or decline.`,
+    );
+    await emailDealParty(
+      tx,
+      d.id,
+      "buyer",
+      "You got a counter-offer",
+      `${await nameOf(tx, sellerId)} countered at ${formatMoney(cents)} (your price was ${formatMoney(d.priceCents)}). Accept or decline it in the deal.`,
     );
   });
 }
@@ -324,6 +374,15 @@ export async function answerCounter(dealId: string, buyerId: string, accept: boo
             (shippingCents !== d.shippingCents ? `, and shipping is ${formatMoney(shippingCents)}` : "") +
             ". Both sides confirm when ready."
         : `${name} declined the counter of ${formatMoney(counter)}. The price stays ${formatMoney(d.priceCents)}.`,
+    );
+    await emailDealParty(
+      tx,
+      d.id,
+      "seller",
+      accept ? `${name} accepted your counter` : `${name} declined your counter`,
+      accept
+        ? `${name} accepted your counter. The price is now ${formatMoney(counter)}. Confirm the deal when you're ready.`
+        : `${name} declined your counter of ${formatMoney(counter)}. The price stays ${formatMoney(d.priceCents)}.`,
     );
   });
 }
@@ -352,7 +411,17 @@ export async function backOut(dealId: string, userId: string) {
       .update(listing)
       .set({ status: "open", updatedAt: now })
       .where(and(eq(listing.id, d.listingId), eq(listing.status, "talking")));
-    await note(tx, d.id, `${await nameOf(tx, userId)} backed out. The listing is open again.`);
+    const name = await nameOf(tx, userId);
+    await note(tx, d.id, `${name} backed out. The listing is open again.`);
+    await emailDealParty(
+      tx,
+      d.id,
+      d.buyerId === userId ? "seller" : "buyer",
+      `${name} backed out`,
+      d.buyerId === userId
+        ? `${name} backed out of the deal. Nothing was charged.`
+        : `${name} backed out of the deal. Nothing was charged, and your listing is back on the wanted board for other sellers.`,
+    );
   });
 }
 

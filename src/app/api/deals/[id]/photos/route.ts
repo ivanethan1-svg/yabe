@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { canChat } from "@/lib/deal-rules";
 import { DealError, getDealForUser, sendMessage } from "@/lib/deals";
+import { flushEmailsSoon } from "@/lib/email";
 import { allowAttempt } from "@/lib/rate-limit";
 import { getCurrentUser } from "@/lib/session";
 import { MAX_PHOTO_BYTES, savePhoto, sniffImageType } from "@/lib/storage";
@@ -40,5 +41,6 @@ export async function POST(req: Request, ctx: RouteContext<"/api/deals/[id]/phot
     throw e;
   }
   revalidatePath(`/deals/${d.id}`);
+  flushEmailsSoon();
   return Response.json({ ok: true });
 }

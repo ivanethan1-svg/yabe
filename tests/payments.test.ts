@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
-import { deal, listing, payment, user } from "@/db/schema";
+import { deal, dispute, emailOutbox, listing, payment, user } from "@/db/schema";
 
 // A stand-in for Stripe that records what Yabe asks it to do.
 const calls: { method: string; args: unknown[] }[] = [];
@@ -110,10 +110,13 @@ const called = (m: string) => calls.filter((c) => c.method === m);
 
 beforeEach(async () => {
   calls.length = 0;
-  await db.execute(sql`truncate table "dispute", "payment", "message", "deal", "listing", "user" cascade`);
+  await db.execute(
+    sql`truncate table "email_outbox", "rate_limit", "dispute", "payment", "message", "deal", "listing", "user" cascade`,
+  );
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
     { id: "jordan", name: "Jordan", email: "jordan@example.com", stripeAccountId: "acct_jordan", payoutsEnabled: true },
+    { id: "staff", name: "Sam", email: "staff@yabe.test" },
   ]);
 });
 
@@ -331,5 +334,139 @@ describe("refunds", () => {
     expect(await stage(dealId)).toBe("cancelled");
     const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
     expect(l.status).toBe("open");
+  });
+});
+
+describe("staff settle a reported problem", () => {
+  async function disputedDeal() {
+    const ids = await paidDeal();
+    await payments.markShipped(ids.dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(ids.dealId);
+    await payments.reportProblem(ids.dealId, "maya", "The left shoe has a big scuff.");
+    calls.length = 0;
+    return ids;
+  }
+
+  it("pays the seller when staff decide for them", async () => {
+    const { dealId } = await disputedDeal();
+    await payments.resolveDispute(dealId, "staff", "seller", "The scuff shows in the seller's photos before shipping.");
+    expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 92_00, destination: "acct_jordan" });
+    expect(await stage(dealId)).toBe("completed");
+    const [x] = await db.select().from(dispute).where(eq(dispute.dealId, dealId));
+    expect(x).toMatchObject({ status: "resolved", decision: "seller", resolvedById: "staff" });
+    expect((await getMessages(dealId)).at(-1)?.body).toContain("decided for the seller");
+    // Settled once only.
+    await expect(payments.resolveDispute(dealId, "staff", "buyer", "Changed my mind about it.")).rejects.toThrow(/no open problem/);
+  });
+
+  it("refunds everything the buyer paid when staff decide for them", async () => {
+    const { dealId, listingId } = await disputedDeal();
+    await payments.resolveDispute(dealId, "staff", "buyer", "The seller's photos didn't show the scuff.");
+    expect(called("refunds.create")[0].args[0]).toMatchObject({ payment_intent: expect.stringMatching(/^pi_for_/) });
+    expect(called("transfers.create")).toHaveLength(0);
+    expect(await stage(dealId)).toBe("refunded");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(p.status).toBe("refunded");
+    const [l] = await db.select().from(listing).where(eq(listing.id, listingId));
+    expect(l.status).toBe("closed");
+    // The chat is closed and nothing more can happen to the money.
+    await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow();
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 10 * 86_400_000))).toEqual({ released: 0, failed: [] });
+  });
+
+  it("can't settle a deal with no reported problem", async () => {
+    const { dealId } = await paidDeal();
+    await expect(payments.resolveDispute(dealId, "staff", "buyer", "No problem was reported here.")).rejects.toThrow(/no open problem/);
+  });
+});
+
+describe("emails", () => {
+  const subjects = async (to: string) =>
+    (await db.select().from(emailOutbox).where(eq(emailOutbox.to, to))).map((e) => e.subject);
+
+  it("tells each side about the key steps of a deal", async () => {
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      const { dealId } = await paidDeal();
+      await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+      await payments.markDelivered(dealId);
+      await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
+      await payments.resolveDispute(dealId, "staff", "seller", "The scuff shows in the seller's photos.");
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+    expect(await subjects("maya@example.com")).toEqual([
+      "Jordan accepted your offer · Nike Dunk Low Panda",
+      "Deal confirmed: time to pay · Nike Dunk Low Panda",
+      "Payment received · Nike Dunk Low Panda",
+      "Your item shipped · Nike Dunk Low Panda",
+      "Delivered: check your item · Nike Dunk Low Panda",
+      "Yabe reviewed your problem report · Nike Dunk Low Panda",
+    ]);
+    expect(await subjects("jordan@example.com")).toEqual([
+      "Maya confirmed the deal · Nike Dunk Low Panda",
+      expect.stringMatching(/^Maya paid: ship it by /),
+      "Delivered · Nike Dunk Low Panda",
+      "Maya reported a problem · Nike Dunk Low Panda",
+      "You've been paid $92 · Nike Dunk Low Panda",
+    ]);
+    expect(await subjects("staff@yabe.test")).toEqual(["New problem to review on Yabe"]);
+  });
+
+  it("sends nothing for a step that failed", async () => {
+    const { dealId } = await confirmedDeal();
+    const before = (await db.select().from(emailOutbox)).length;
+    await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow();
+    expect((await db.select().from(emailOutbox)).length).toBe(before);
+  });
+
+  it("emails about new chat messages at most once every 30 minutes", async () => {
+    const { sendMessage } = await import("@/lib/deals");
+    const l = await createListing("maya", base);
+    const dealId = await acceptListing(l, "jordan", "60614");
+    await sendMessage(dealId, "jordan", { body: "Here you go" });
+    await sendMessage(dealId, "jordan", { body: "And another" });
+    await sendMessage(dealId, "maya", { body: "Thanks!" });
+    expect((await subjects("maya@example.com")).filter((s) => s.startsWith("New message"))).toHaveLength(1);
+    expect((await subjects("jordan@example.com")).filter((s) => s.startsWith("New message"))).toHaveLength(1);
+  });
+
+  it("sends queued emails once, and retries failures", async () => {
+    const email = await import("@/lib/email");
+    await confirmedDeal();
+    const queued = (await db.select().from(emailOutbox)).length;
+    expect(queued).toBeGreaterThan(0);
+    email.unsentLog.length = 0;
+    expect(await email.flushEmails()).toEqual({ sent: queued });
+    expect(email.unsentLog).toHaveLength(queued);
+    expect(email.unsentLog[0].link?.href).toMatch(/^\/deals\//);
+    expect(await email.flushEmails()).toEqual({ sent: 0 });
+
+    // A provider error is recorded and the email stays queued.
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.EMAIL_FROM = "Yabe <hi@yabe.test>";
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("nope", { status: 500 }));
+    try {
+      await email.queueEmail(db, { to: "x@example.com", subject: "Hi", body: "Hello" });
+      expect(await email.flushEmails()).toEqual({ sent: 0 });
+      const [row] = await db.select().from(emailOutbox).where(eq(emailOutbox.to, "x@example.com"));
+      expect(row).toMatchObject({ attempts: 1, sentAt: null });
+      expect(row.lastError).toContain("500");
+      fetchMock.mockResolvedValue(new Response("{}", { status: 200 }));
+      expect(await email.flushEmails()).toEqual({ sent: 1 });
+      const body = JSON.parse(String(fetchMock.mock.calls.at(-1)![1]!.body));
+      expect(body).toMatchObject({ from: "Yabe <hi@yabe.test>", to: ["x@example.com"], subject: "Hi" });
+    } finally {
+      fetchMock.mockRestore();
+      delete process.env.RESEND_API_KEY;
+      delete process.env.EMAIL_FROM;
+    }
+  });
+
+  it("escapes what people type before putting it in an email", async () => {
+    const { renderEmail } = await import("@/lib/email");
+    const { html } = renderEmail({ to: "a@b.c", subject: "s", body: 'Maya wrote: "<script>x</script>"' });
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
   });
 });

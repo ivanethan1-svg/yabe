@@ -3,14 +3,14 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "./auth";
 
-export type CurrentUser = { id: string; name: string; email: string };
+export type CurrentUser = { id: string; name: string; email: string; emailVerified: boolean };
 
 /** The signed-in user, or null for visitors. */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
   const result = await auth.api.getSession({ headers: await headers() });
   if (!result) return null;
-  const { id, name, email } = result.user;
-  return { id, name, email };
+  const { id, name, email, emailVerified } = result.user;
+  return { id, name, email, emailVerified };
 }
 
 /** The signed-in user. Visitors are sent to sign in, then back to `returnTo`. */

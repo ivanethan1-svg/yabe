@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { flushEmailsSoon } from "@/lib/email";
 import { onAccountUpdated, onCheckoutCompleted, onCheckoutExpired } from "@/lib/payments";
 import { getStripe } from "@/lib/stripe";
 
@@ -29,5 +30,6 @@ export async function POST(req: Request) {
       await onAccountUpdated(event.data.object.id);
       break;
   }
+  flushEmailsSoon();
   return Response.json({ received: true });
 }
