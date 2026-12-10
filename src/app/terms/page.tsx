@@ -199,8 +199,10 @@ export default function TermsPage() {
       <h2>11. Taxes</h2>
       <p>
         You are responsible for any taxes on what you buy or sell. Yabe and Stripe may need to collect tax information
-        from sellers and report seller earnings to tax authorities, as the law requires. [Sales tax collection to be
-        confirmed with an accountant.]
+        from sellers and report seller earnings to tax authorities, as the law requires. As the marketplace, Yabe
+        collects sales tax from buyers where the law requires it (starting with Texas) and pays it to the state. Checkout
+        shows the tax before you pay, and refunds give back the matching share of tax. [Taxability of shipping and the
+        buyer protection fee to be confirmed with an accountant.]
       </p>
 
       <h2>12. Disclaimers and limits on liability</h2>

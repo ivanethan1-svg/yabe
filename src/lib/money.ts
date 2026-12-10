@@ -55,6 +55,22 @@ export function buyerTotal(priceCents: number, shippingCents: number) {
   return priceCents + shippingCents + buyerProtectionFee(priceCents);
 }
 
+/**
+ * The sales tax that goes with `preTaxCents` of a payment: the same share of the
+ * tax as of the pre-tax amount. Used when a refund (or a part Yabe keeps) covers
+ * only some of what the buyer paid, so tax is given back in proportion.
+ */
+export function taxShare(p: { totalCents: number; taxCents: number }, preTaxCents: number) {
+  const preTaxTotal = p.totalCents - p.taxCents;
+  if (p.taxCents <= 0 || preTaxTotal <= 0) return 0;
+  return Math.min(p.taxCents, Math.round((p.taxCents * preTaxCents) / preTaxTotal));
+}
+
+/** `preTaxCents` plus the sales tax that went with it. */
+export function withTax(p: { totalCents: number; taxCents: number }, preTaxCents: number) {
+  return preTaxCents + taxShare(p, preTaxCents);
+}
+
 /** What the seller receives: item price minus the Yabe fee. */
 export function sellerPayout(priceCents: number) {
   return priceCents - sellerFee(priceCents);

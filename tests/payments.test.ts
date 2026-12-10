@@ -9,6 +9,9 @@ let sessionCount = 0;
 // What each fake checkout session charges, so retrieve() can report it like Stripe.
 const sessionTotals = new Map<string, number>();
 let overrideAmount: number | null = null;
+// Stripe Tax: whether it's set up, and the rate the fake charges (0 = buyer outside Texas).
+let taxStatus = "active";
+let taxRate = 0;
 const record = (method: string, result: (...a: unknown[]) => unknown) =>
   vi.fn(async (...args: unknown[]) => {
     calls.push({ method, args });
@@ -35,23 +38,28 @@ const fakeStripe = {
         sessionTotals.set(id, items.reduce((sum, li) => sum + li.price_data.unit_amount, 0));
         return { id, url: `https://checkout.stripe.test/${sessionCount}` };
       }),
-      retrieve: record("sessions.retrieve", (id) => ({
+      retrieve: record("sessions.retrieve", (id) => {
+        const subtotal = sessionTotals.get(id as string)!;
+        const tax = Math.round(subtotal * taxRate);
+        const address = taxRate
+          ? { line1: "100 Congress Ave", city: "Austin", state: "TX", postal_code: "78701", country: "US" }
+          : { line1: "1 W Elm St", city: "Chicago", state: "IL", postal_code: "60610", country: "US" };
+        return {
         id,
         payment_status: "paid",
-        amount_total: overrideAmount ?? sessionTotals.get(id as string),
+        amount_subtotal: subtotal,
+        amount_total: overrideAmount ?? subtotal + tax,
+        total_details: { amount_tax: tax },
         currency: "usd",
-        collected_information: {
-          shipping_details: {
-            name: "Maya Lopez",
-            address: { line1: "1 W Elm St", city: "Chicago", state: "IL", postal_code: "60610", country: "US" },
-          },
-        },
-        customer_details: { phone: "+1 (312) 555-0199" },
+        collected_information: { shipping_details: { name: "Maya Lopez", address } },
+        customer_details: { phone: "+1 (312) 555-0199", address },
         payment_intent: { id: `pi_for_${id}`, latest_charge: { id: `ch_for_${id}`, balance_transaction: { fee: 3_65 } } },
-      })),
+        };
+      }),
       expire: record("sessions.expire", (id) => ({ id, status: "expired" })),
     },
   },
+  tax: { settings: { retrieve: record("tax.settings.retrieve", () => ({ status: taxStatus })) } },
   refunds: { create: record("refunds.create", () => ({ id: "re_1" })) },
   transfers: { create: record("transfers.create", () => ({ id: "tr_1" })) },
 };
@@ -861,5 +869,118 @@ describe("shipping quotes", () => {
     } finally {
       shippoOn = false;
     }
+  });
+});
+
+describe("sales tax (Stripe Tax)", () => {
+  type Session = {
+    automatic_tax?: { enabled: boolean };
+    billing_address_collection?: string;
+    line_items: { price_data: { tax_behavior?: string; product_data: { tax_code?: string } } }[];
+  };
+  const lastSession = () => called("sessions.create").at(-1)!.args[0] as Session;
+  const payFor = async (dealId: string) => (await db.select().from(payment).where(eq(payment.dealId, dealId)))[0];
+
+  async function texasPaidDeal(category: "Sneakers" | "Furniture" = "Sneakers") {
+    taxRate = 0.0825;
+    const ids = await paidDeal(category);
+    calls.length = 0;
+    return ids;
+  }
+
+  beforeEach(() => {
+    taxStatus = "active";
+    taxRate = 0;
+  });
+
+  it("asks Stripe to add tax, with a tax code on every line, and records it", async () => {
+    const { dealId } = await texasPaidDeal();
+    const p = await payFor(dealId);
+    const preTax = p.itemCents + p.shippingCents + p.protectionCents;
+    const tax = Math.round(preTax * 0.0825);
+    expect(p).toMatchObject({ status: "succeeded", taxCents: tax, totalCents: preTax + tax, taxState: "TX", taxPostalCode: "78701" });
+    expect(await stage(dealId)).toBe("paid");
+    const [buyerEmail] = await db.select().from(emailOutbox).where(eq(emailOutbox.subject, "Payment received · Nike Dunk Low Panda"));
+    expect(buyerEmail.body).toMatch(/including \$\d+\.\d\d sales tax/);
+  });
+
+  it("sends the right Checkout settings", async () => {
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    const s = lastSession();
+    expect(s.automatic_tax).toEqual({ enabled: true });
+    expect(s.line_items.map((li) => li.price_data.product_data.tax_code)).toEqual(["txcd_99999999", "txcd_92010001", "txcd_99999999"]);
+    expect(s.line_items.every((li) => li.price_data.tax_behavior === "exclusive")).toBe(true);
+  });
+
+  it("asks for a billing address on local pickups, since nothing ships", async () => {
+    const { dealId } = await confirmedDeal("Furniture");
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    expect(lastSession().billing_address_collection).toBe("required");
+  });
+
+  it("charges no tax outside Texas", async () => {
+    const { dealId } = await paidDeal();
+    expect(await payFor(dealId)).toMatchObject({ taxCents: 0, taxState: "IL" });
+  });
+
+  it("test mode still works before Stripe Tax is set up; a live key refuses to take payment", async () => {
+    taxStatus = "pending";
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    expect(lastSession().automatic_tax).toBeUndefined();
+    const key = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_live_test_only";
+    try {
+      await expect(payments.startCheckout(dealId, "maya", "https://yabe.test")).rejects.toThrow(/sales tax isn't set up/);
+    } finally {
+      process.env.STRIPE_SECRET_KEY = key;
+    }
+  });
+
+  it("a tax amount that doesn't add up is refunded", async () => {
+    taxRate = 0.0825;
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    const p = await payFor(dealId);
+    overrideAmount = p.totalCents + 1; // missing the tax Stripe reported
+    try {
+      await payments.onCheckoutCompleted(p.checkoutSessionId);
+    } finally {
+      overrideAmount = null;
+    }
+    expect(called("refunds.create")).toHaveLength(1);
+    expect(await stage(dealId)).toBe("confirmed");
+  });
+
+  it("a full refund gives back all the tax", async () => {
+    const { dealId } = await texasPaidDeal();
+    await payments.staffCancelDeal(dealId, "staff", "The package was lost in transit.");
+    const p = await payFor(dealId);
+    expect(p).toMatchObject({ status: "refunded", refundedCents: p.totalCents, taxRefundedCents: p.taxCents });
+  });
+
+  it("a partial refund gives back the tax on that part; the seller's payout doesn't change", async () => {
+    const { dealId } = await texasPaidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.");
+    await payments.resolveDispute(dealId, "staff", { kind: "partial", refundCents: 20_00 }, "Small scuff: $20 back, keep them.");
+    expect(called("refunds.create").at(-1)!.args[0]).toMatchObject({ amount: 20_00 + 1_65 }); // 8.25% of $20
+    expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 73_60 });
+    const p = await payFor(dealId);
+    expect(p).toMatchObject({ refundedCents: 21_65, taxRefundedCents: 1_65 });
+  });
+
+  it("buyer at fault: Yabe keeps shipping, protection and the tax on them", async () => {
+    const { dealId } = await texasPaidDeal();
+    const before = await payFor(dealId);
+    await payments.staffCancelDeal(dealId, "staff", "Buyer changed their mind after paying.", "buyer");
+    const keptPreTax = before.shippingCents + before.protectionCents;
+    const keptTax = Math.round((before.taxCents * keptPreTax) / (before.totalCents - before.taxCents));
+    const refund = before.totalCents - keptPreTax - keptTax;
+    expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: refund });
+    const p = await payFor(dealId);
+    expect(p.taxRefundedCents).toBe(before.taxCents - keptTax);
   });
 });

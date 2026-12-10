@@ -4,7 +4,7 @@ import { staffCancelDealAction } from "@/app/actions";
 import { chatOpenToStaff, getDealCase, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { getMessages } from "@/lib/deals";
-import { formatMoney, sellerFaultFee, sellerPayout } from "@/lib/money";
+import { formatMoney, sellerFaultFee, sellerPayout, withTax } from "@/lib/money";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { StaffForm } from "../../staff-form";
 import { ResolveForm } from "./resolve-form";
@@ -103,8 +103,10 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 <span>Item</span><span>{formatMoney(paid.itemCents)}</span>
                 <span>Shipping</span><span>{formatMoney(paid.shippingCents)}</span>
                 <span>Buyer protection</span><span>{formatMoney(paid.protectionCents)}</span>
+                {paid.taxCents > 0 && <><span>Sales tax{paid.taxState ? ` (${paid.taxState} ${paid.taxPostalCode ?? ""})` : ""}</span><span>{formatMoney(paid.taxCents)}</span></>}
                 <span className="t">Buyer paid</span><span className="t">{formatMoney(paid.totalCents)}</span>
                 {paid.refundedCents > 0 && <><span>Refunded</span><span>{formatMoney(paid.refundedCents)}</span></>}
+                {paid.taxRefundedCents > 0 && <><span>Sales tax refunded</span><span>{formatMoney(paid.taxRefundedCents)}</span></>}
                 <span>Seller {paid.transferId ? "got" : "would get"}</span>
                 <span>{formatMoney(paid.payoutCents ?? sellerPayout(d.priceCents))}</span>
                 {paid.sellerFeeCents != null && <><span>Yabe seller fee</span><span>{formatMoney(paid.sellerFeeCents)}</span></>}
@@ -184,7 +186,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                           { value: "none", label: `Nobody's (carrier, scam): ${c.buyerName} gets all ${formatMoney(paid.totalCents - paid.refundedCents)} back.` },
                           {
                             value: "buyer",
-                            label: `The buyer's: ${c.buyerName} gets ${formatMoney(Math.max(0, paid.totalCents - paid.refundedCents - paid.shippingCents - paid.protectionCents))} back. Yabe keeps shipping and the protection fee.`,
+                            label: `The buyer's: ${c.buyerName} gets ${formatMoney(Math.max(0, paid.totalCents - paid.refundedCents - withTax(paid, paid.shippingCents + paid.protectionCents)))} back. Yabe keeps shipping and the protection fee${paid.taxCents ? " (and their sales tax)" : ""}.`,
                           },
                           {
                             value: "seller",
