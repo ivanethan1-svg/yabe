@@ -34,6 +34,21 @@ import { getStripe } from "./stripe";
 // ---------------------------------------------------------------------------
 
 /**
+ * What Stripe would otherwise ask the seller for ("your website", what they
+ * sell). Their public Yabe page stands in for a website; Stripe rejects
+ * localhost, so the link is only sent from a real https site.
+ */
+export function sellerProfileDefaults(userId: string, origin: string) {
+  const product_description =
+    "Sells pre-owned goods (sneakers, clothing, trading cards, electronics, collectibles and similar) " +
+    "to buyers on the Yabe marketplace. Yabe takes payment and pays the seller after delivery.";
+  const isPublic = origin.startsWith("https://") && !/\/\/(localhost|127\.)/.test(origin);
+  return isPublic
+    ? { product_description, business_url: `${origin}/sellers/${userId}` as string | undefined }
+    : { product_description, business_url: undefined as string | undefined };
+}
+
+/**
  * Creates the seller's connected account if needed (Stripe Accounts v2, a
  * "recipient" that can receive transfers, with the Express dashboard) and
  * returns Stripe's onboarding link.
@@ -44,18 +59,31 @@ export async function payoutSetupLink(userId: string, origin: string) {
   if (!u) throw new DealError("Account not found.");
   let accountId = u.stripeAccountId;
   if (!accountId) {
-    const account = await stripe.v2.core.accounts.create(
-      {
-        contact_email: u.email,
-        display_name: u.name,
-        identity: { country: "us" },
-        dashboard: "express",
-        defaults: { responsibilities: { fees_collector: "application", losses_collector: "application" } },
-        configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
-        metadata: { yabe_user_id: u.id },
-      },
-      { idempotencyKey: `account-${u.id}` },
-    );
+    const create = (profile: ReturnType<typeof sellerProfileDefaults>, attempt: string) =>
+      stripe.v2.core.accounts.create(
+        {
+          contact_email: u.email,
+          display_name: u.name,
+          identity: { country: "us" },
+          dashboard: "express",
+          defaults: {
+            responsibilities: { fees_collector: "application", losses_collector: "application" },
+            profile,
+          },
+          configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
+          metadata: { yabe_user_id: u.id },
+        },
+        { idempotencyKey: `account-${u.id}-${attempt}` },
+      );
+    const profile = sellerProfileDefaults(u.id, origin);
+    let account;
+    try {
+      account = await create(profile, "1");
+    } catch (e) {
+      // Stripe vets the website; if it refuses it, the seller can still sign up without one.
+      if (!profile.business_url || (e as { code?: string }).code !== "url_invalid") throw e;
+      account = await create({ ...profile, business_url: undefined }, "nourl");
+    }
     accountId = account.id;
     await db.update(user).set({ stripeAccountId: accountId, updatedAt: new Date() }).where(eq(user.id, u.id));
   }

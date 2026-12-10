@@ -352,3 +352,21 @@ export async function backOut(dealId: string, userId: string) {
     await note(tx, d.id, `${await nameOf(tx, userId)} backed out. The listing is open again.`);
   });
 }
+
+export type SellerProfile = { id: string; name: string; memberSince: Date; completedSales: number };
+
+/** Public facts about a seller: shown on their Yabe page, which Stripe uses as their website. */
+export async function getSellerProfile(id: string): Promise<SellerProfile | null> {
+  const [u] = await db
+    .select({
+      id: user.id,
+      name: user.name,
+      memberSince: user.createdAt,
+      completedSales: sql<number>`count(${deal.id})::int`,
+    })
+    .from(user)
+    .leftJoin(deal, and(eq(deal.sellerId, user.id), eq(deal.stage, "completed")))
+    .where(eq(user.id, id))
+    .groupBy(user.id);
+  return u ?? null;
+}

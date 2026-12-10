@@ -112,11 +112,28 @@ describe("seller payouts setup", () => {
     expect(await payments.payoutSetupLink("maya", "https://yabe.test")).toBe("https://connect.stripe.test/onboard");
     expect(called("accounts.create")[0].args[0]).toMatchObject({
       dashboard: "express",
+      defaults: { profile: { business_url: "https://yabe.test/sellers/maya" } },
       configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
     });
     await payments.payoutSetupLink("maya", "https://yabe.test");
     expect(called("accounts.create")).toHaveLength(1);
     expect(await payments.refreshPayoutStatus("maya")).toBe(true);
+  });
+
+  it("signs the seller up without a website if Stripe refuses it", async () => {
+    fakeStripe.v2.core.accounts.create.mockImplementationOnce(async (...args: unknown[]) => {
+      calls.push({ method: "accounts.create", args });
+      throw Object.assign(new Error("Invalid URL."), { code: "url_invalid" });
+    });
+    expect(await payments.payoutSetupLink("maya", "https://yabe.test")).toBe("https://connect.stripe.test/onboard");
+    const sent = called("accounts.create").map((c) => (c.args[0] as { defaults: { profile: object } }).defaults.profile);
+    expect(sent[0]).toHaveProperty("business_url", "https://yabe.test/sellers/maya");
+    expect(sent[1]).toMatchObject({ business_url: undefined });
+  });
+
+  it("only sends a website to Stripe from a public https site", () => {
+    expect(payments.sellerProfileDefaults("maya", "http://localhost:3000").business_url).toBeUndefined();
+    expect(payments.sellerProfileDefaults("maya", "https://yabe.app").business_url).toBe("https://yabe.app/sellers/maya");
   });
 });
 
