@@ -32,3 +32,8 @@ export async function clientIp() {
 }
 
 export const TOO_MANY = "Too many tries. Please wait a few minutes and try again.";
+
+/** Daily tidy-up: forgets attempt counters older than two days (the longest window is one day), so the table can't grow forever. */
+export async function forgetOldAttempts() {
+  await db.delete(rateLimit).where(sql`${rateLimit.windowStart} < now() - interval '2 days'`);
+}

@@ -23,12 +23,21 @@ jobs:
       BETTER_AUTH_URL: http://localhost:3000
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run db:migrate
+      - name: Check migration files
+        run: npm run db:check
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+      - name: Migrate a fresh database
+        run: npm run db:migrate
+      - name: Migrate again (must be a no-op)
+        run: npm run db:migrate
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

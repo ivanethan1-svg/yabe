@@ -1,5 +1,6 @@
 import "server-only";
 import type { Address } from "@/db/schema";
+import { stripeIsLive } from "@/lib/mode";
 
 // Minimal client for Shippo's REST API (https://docs.goshippo.com).
 // Yabe uses it to buy prepaid labels and to check tracking.
@@ -15,6 +16,10 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   if (!key) throw new Error("SHIPPO_API_KEY is not set.");
   if (!key.startsWith("shippo_test_") && process.env.YABE_ALLOW_LIVE_SHIPPING !== "true") {
     throw new Error("Refusing to use a live Shippo key. Yabe is in test mode.");
+  }
+  if (key.startsWith("shippo_test_") && stripeIsLive()) {
+    // Test tracking numbers (SHIPPO_DELIVERED) would count as real deliveries and release real payouts.
+    throw new Error("Stripe is live but SHIPPO_API_KEY is a test key. Put the live Shippo key in before taking real orders.");
   }
   const res = await fetch(API + path, {
     method: init?.method ?? "GET",
