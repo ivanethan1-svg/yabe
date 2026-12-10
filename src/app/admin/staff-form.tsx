@@ -7,9 +7,9 @@ type Props = {
   action: (prev: FormState, form: FormData) => Promise<FormState>;
   fields: Record<string, string>;
   /** A text box, e.g. the explanation both sides will read. */
-  text?: { name: string; label: string; rows?: number; defaultValue?: string; short?: boolean };
+  text?: { name: string; label: string; rows?: number; defaultValue?: string; short?: boolean; optional?: boolean };
   /** A required pick-one question shown above the text box. */
-  choices?: { name: string; legend: string; options: { value: string; label: string }[] };
+  choices?: { name: string; legend: string; options: { value: string; label: string }[]; defaultValue?: string };
   label: string;
   danger?: boolean;
   confirmText?: string;
@@ -41,7 +41,7 @@ export function StaffForm({ action, fields, text, choices, label, danger, confir
                 name={choices.name}
                 value={o.value}
                 required
-                defaultChecked={v[choices.name] === o.value}
+                defaultChecked={(v[choices.name] ?? choices.defaultValue) === o.value}
                 style={{ width: "auto", minHeight: 0, marginTop: 4 }}
               />
               <span>{o.label}</span>
@@ -53,9 +53,9 @@ export function StaffForm({ action, fields, text, choices, label, danger, confir
         <label>
           {text.label}
           {text.short ? (
-            <input name={text.name} required defaultValue={v[text.name] ?? text.defaultValue} maxLength={60} />
+            <input name={text.name} required={!text.optional} defaultValue={v[text.name] ?? text.defaultValue} maxLength={60} />
           ) : (
-            <textarea name={text.name} rows={text.rows ?? 3} required minLength={10} maxLength={1000} defaultValue={v[text.name] ?? text.defaultValue} />
+            <textarea name={text.name} rows={text.rows ?? 3} required={!text.optional} minLength={text.optional ? undefined : 10} maxLength={1000} defaultValue={v[text.name] ?? text.defaultValue} />
           )}
         </label>
       )}

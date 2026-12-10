@@ -28,16 +28,41 @@ export type Condition = (typeof CONDITIONS)[number];
 /** Furniture is local pickup only at launch. */
 export const PICKUP_ONLY_CATEGORIES: readonly Category[] = ["Furniture"];
 
-/** DEFAULT: items that can't be listed. */
+/**
+ * What can't be bought or sold on Yabe. Shown on the Post page and in the terms,
+ * and it's the rulebook the AI checker reads (src/lib/moderation-ai.ts).
+ */
 export const BANNED_ITEMS = [
-  "weapons",
+  "weapons, ammo and gun parts",
+  "drugs, vapes and drug gear",
   "alcohol and tobacco",
-  "medicine",
-  "live animals",
-  "tickets",
-  "gift cards",
-  "counterfeits",
+  "medicine and supplements",
+  "live animals and protected wildlife",
+  "tickets, gift cards, cash and accounts",
+  "counterfeits and stolen goods",
+  "recalled or hazardous items",
+  "adult content",
+  "IDs, documents and personal data",
 ] as const;
+
+/** Why a member reports something. */
+export const REPORT_REASONS = {
+  banned_item: "Banned item",
+  scam: "Scam or fraud",
+  counterfeit: "Fake or counterfeit",
+  harassment: "Harassment or abuse",
+  other: "Something else",
+} as const;
+export type ReportReason = keyof typeof REPORT_REASONS;
+
+/** Reports one member can file a day. */
+export const REPORTS_PER_DAY = 10;
+/** A brand-new account's reports count for less with the AI. */
+export const NEW_ACCOUNT_DAYS = 3;
+/** This many different people reporting the same thing always reaches staff, whatever the AI thinks. */
+export const ALWAYS_ESCALATE_REPORTERS = 3;
+/** A new post the AI hasn't finished checking shows on the board anyway after this long. */
+export const SCREENING_GRACE_MS = 2 * 60 * 1000;
 
 /** Seller fee, taken from the payout: 8%, at least $3 (Ethan, Dec 10). */
 export const SELLER_FEE_RATE = 0.08;

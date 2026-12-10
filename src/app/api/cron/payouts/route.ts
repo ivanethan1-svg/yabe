@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { db } from "@/db";
 import { emailAdmins, flushEmails } from "@/lib/email";
+import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
 import { forgetOldAttempts } from "@/lib/rate-limit";
 import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
@@ -42,6 +43,7 @@ export async function GET(req: Request) {
   if ("failed" in result && result.failed.length > 0) {
     problems.push(`deal jobs: ${result.failed.length} deal(s) failed (${result.failed.slice(0, 10).join(", ")})`);
   }
+  await step("stale post checks", () => clearStalePending());
   const bankPayout = await step("bank payout", () => payYabeShare());
   const books = await step("books check", async () => {
     const r = await syncStripe();

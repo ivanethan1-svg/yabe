@@ -3,13 +3,16 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   serial,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 /** A US street address, as carriers need it for labels. */
 export type Address = {
@@ -110,6 +113,14 @@ export const listingStatus = pgEnum("listing_status", [
   "closed",
 ]);
 
+/**
+ * The AI check of a new wanted post (see src/lib/moderation.ts).
+ * pending – being checked; hidden from the board for up to 2 minutes, then shown anyway
+ * clear   – passed, or AI screening is off
+ * held    – the AI flagged it; hidden until staff approve or remove it
+ */
+export const listingScreening = pgEnum("listing_screening", ["pending", "clear", "held"]);
+
 export const listing = pgTable(
   "listing",
   {
@@ -126,6 +137,7 @@ export const listing = pgTable(
     /** Where the item goes. Used for shipping quotes, and for furniture pickup. */
     shipToZip: text("ship_to_zip").notNull(),
     status: listingStatus("status").notNull().default("open"),
+    screening: listingScreening("screening").notNull().default("clear"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -431,6 +443,139 @@ export const rateLimit = pgTable("rate_limit", {
 });
 
 // ---------------------------------------------------------------------------
+// Reports and AI screening (see src/lib/moderation.ts)
+// ---------------------------------------------------------------------------
+
+/** What a report is about: a wanted post, a member, or one message or photo in a deal chat. */
+export const reportTarget = pgEnum("report_target", ["listing", "member", "message"]);
+
+/**
+ * A case gathers every report about one thing, plus the AI's view of it.
+ * new       – waiting for staff, not sorted by the AI (AI off, or it failed)
+ * escalated – the AI thinks staff should look
+ * dismissed – closed with no action, by the AI or by staff
+ * actioned  – staff did something (removed, warned, suspended)
+ */
+export const caseStatus = pgEnum("case_status", ["new", "escalated", "dismissed", "actioned"]);
+
+export const reportCase = pgTable(
+  "report_case",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    targetType: reportTarget("target_type").notNull(),
+    /** The listing id, member id or message id. */
+    targetId: text("target_id").notNull(),
+    /** The member it's about (the listing's buyer, the message's sender). */
+    subjectUserId: text("subject_user_id").references(() => user.id, { onDelete: "cascade" }),
+    listingId: uuid("listing_id").references(() => listing.id, { onDelete: "cascade" }),
+    dealId: uuid("deal_id").references(() => deal.id, { onDelete: "cascade" }),
+    /** "report" when members reported it; "screening" when the AI flagged it on its own. */
+    source: text("source").notNull(),
+    status: caseStatus("status").notNull().default("new"),
+    urgent: boolean("urgent").notNull().default(false),
+    /** The AI's verdict: violation, possible, fine or abusive_report. Null if the AI didn't look. */
+    aiVerdict: text("ai_verdict"),
+    aiCategory: text("ai_category"),
+    /** One plain sentence for staff. */
+    aiReason: text("ai_reason"),
+    aiModel: text("ai_model"),
+    /** True when the AI closed it without a person. Staff can reopen. */
+    dismissedByAi: boolean("dismissed_by_ai").notNull().default(false),
+    reopenedAt: timestamp("reopened_at"),
+    /** What staff did: dismissed, approved, removed, warned, suspended. */
+    decision: text("decision"),
+    decisionNote: text("decision_note"),
+    decidedById: text("decided_by_id").references(() => user.id),
+    decidedAt: timestamp("decided_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("report_case_status_idx").on(t.status, t.createdAt),
+    index("report_case_target_idx").on(t.targetType, t.targetId),
+    index("report_case_subject_idx").on(t.subjectUserId),
+    index("report_case_deal_idx").on(t.dealId),
+    // At most one open case per thing, so repeat reports pile onto it.
+    uniqueIndex("report_case_one_open_idx")
+      .on(t.targetType, t.targetId)
+      .where(sql`status in ('new', 'escalated')`),
+  ],
+);
+
+export const report = pgTable(
+  "report",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    caseId: uuid("case_id")
+      .notNull()
+      .references(() => reportCase.id, { onDelete: "cascade" }),
+    reporterId: text("reporter_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    targetType: reportTarget("target_type").notNull(),
+    targetId: text("target_id").notNull(),
+    /** banned_item, scam, counterfeit, harassment or other. */
+    reason: text("reason").notNull(),
+    note: text("note"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    // One report per person per thing.
+    uniqueIndex("report_once_idx").on(t.reporterId, t.targetType, t.targetId),
+    index("report_case_idx").on(t.caseId),
+    index("report_created_idx").on(t.createdAt),
+  ],
+);
+
+/** Every call to the AI, with what it cost. Feeds the staff dashboard and the monthly budget cap. */
+export const aiCheck = pgTable(
+  "ai_check",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** listing, report or photo. */
+    kind: text("kind").notNull(),
+    caseId: uuid("case_id").references(() => reportCase.id, { onDelete: "set null" }),
+    targetId: text("target_id"),
+    model: text("model").notNull(),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    /** US dollars, to the millionth. */
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 }).notNull().default("0"),
+    verdict: text("verdict"),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("ai_check_created_idx").on(t.createdAt)],
+);
+
+/** Site settings staff change from /admin, e.g. the AI switch. */
+export const appSetting = pgTable("app_setting", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedById: text("updated_by_id").references(() => user.id),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** Who on staff did what, and when: AI switch changes, warnings, report decisions. */
+export const staffLog = pgTable(
+  "staff_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Null when Yabe did it on its own (e.g. the budget cap stepped the AI down). */
+    staffId: text("staff_id").references(() => user.id),
+    action: text("action").notNull(),
+    detail: text("detail").notNull(),
+    memberId: text("member_id").references(() => user.id, { onDelete: "set null" }),
+    caseId: uuid("case_id").references(() => reportCase.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("staff_log_created_idx").on(t.createdAt), index("staff_log_member_idx").on(t.memberId)],
+);
+
+export type ReportCase = typeof reportCase.$inferSelect;
+export type CaseStatus = (typeof caseStatus.enumValues)[number];
+export type ReportTarget = (typeof reportTarget.enumValues)[number];
+
 // The books: one row for every money event, written as it happens (or found
 // by the daily Stripe sync). Each row carries its own balanced journal lines,
 // so the daily Business Central entry is just these lines added up. Rows are

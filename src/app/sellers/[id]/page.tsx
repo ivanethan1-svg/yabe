@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getSellerProfile } from "@/lib/deals";
 import { CATEGORIES, DISPUTE_WINDOW_DAYS } from "@/lib/rules";
@@ -22,6 +23,7 @@ export default async function SellerPage(props: PageProps<"/sellers/[id]">) {
           {s.name} sells pre-owned goods to buyers who posted what they want on Yabe ({CATEGORIES.join(", ").toLowerCase()}).
           Payment is held by Yabe until the buyer receives the item, and every order has a {DISPUTE_WINDOW_DAYS}-day window to report a problem.
         </p>
+        <Link href={`/report?member=${s.id}`} className="who">Report this member</Link>
       </div>
     </div>
   );

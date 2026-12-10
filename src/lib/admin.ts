@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, or, sql } from "drizzle-
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
-import { deal, dispute, listing, message, payment, sellerCharge, session, shipment, user } from "@/db/schema";
+import { deal, dispute, listing, message, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
@@ -108,7 +108,8 @@ export async function getDealCase(dealId: string) {
 
 /**
  * Staff read a deal's chat and photos only when there's a reason to: the buyer
- * reported a problem, or their bank disputed the charge. Otherwise staff see
+ * reported a problem, their bank disputed the charge, or a message in it was
+ * reported or flagged by the AI checker. Otherwise staff see
  * the deal's facts (stage, money, tracking) but not the conversation.
  */
 export async function chatOpenToStaff(dealId: string) {
@@ -118,7 +119,11 @@ export async function chatOpenToStaff(dealId: string) {
     .where(
       and(
         eq(deal.id, dealId),
-        or(isNotNull(deal.chargeback), sql`exists (select 1 from ${dispute} where ${dispute.dealId} = ${deal.id})`),
+        or(
+          isNotNull(deal.chargeback),
+          sql`exists (select 1 from ${dispute} where ${dispute.dealId} = ${deal.id})`,
+          sql`exists (select 1 from ${reportCase} where ${reportCase.dealId} = ${deal.id})`,
+        ),
       ),
     );
   return Boolean(row);

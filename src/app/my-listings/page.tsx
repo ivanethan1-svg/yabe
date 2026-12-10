@@ -26,6 +26,9 @@ export default async function MyListingsPage() {
         <div className="grid">
           {listings.map((l) => (
             <ListingCard key={l.id} l={l}>
+              {l.status === "open" && l.screening === "held" && (
+                <p className="who" style={{ margin: 0 }}>Waiting for a quick staff review before it goes on the board.</p>
+              )}
               {l.status === "talking" && (
                 <Link className="btn wide" href={`/listings/${l.id}`}>Open the chat</Link>
               )}

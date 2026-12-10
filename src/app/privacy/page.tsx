@@ -51,6 +51,10 @@ export default function PrivacyPage() {
         <li><b>Stripe</b> for payments and seller payouts.</li>
         <li><b>Shippo and the shipping carriers</b> (such as USPS and UPS) for labels and tracking.</li>
         <li><b>Service providers that run the site for us:</b> Vercel (hosting and photo storage), Neon (database) and Resend (email).</li>
+        <li>
+          <b>Anthropic</b>, whose AI model checks new wanted listings, photos sent in deals, and reports (with the
+          reported content) for banned items and abuse. Anthropic processes this to give us its answer.
+        </li>
         <li><b>Authorities</b> when the law requires it, or to protect people from harm or fraud.</li>
         <li>A buyer of our business, if Yabe is ever sold or merged, under this same policy.</li>
       </ul>

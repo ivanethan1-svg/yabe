@@ -88,6 +88,12 @@ export function Chat(props: {
               )}
               <small suppressHydrationWarning>
                 {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                {m.kind === "them" && (
+                  <>
+                    {" · "}
+                    <a href={`/report?message=${m.id}`} style={{ color: "inherit" }}>Report</a>
+                  </>
+                )}
               </small>
             </div>
           ),

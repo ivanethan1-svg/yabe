@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { canChat } from "@/lib/deal-rules";
 import { DealError, getDealForUser, sendMessage } from "@/lib/deals";
 import { flushEmailsSoon } from "@/lib/email";
+import { screenPhoto } from "@/lib/moderation";
 import { allowAttempt } from "@/lib/rate-limit";
 import { getCurrentUser } from "@/lib/session";
 import { MAX_PHOTO_BYTES, savePhoto, sniffImageType } from "@/lib/storage";
@@ -34,13 +36,16 @@ export async function POST(req: Request, ctx: RouteContext<"/api/deals/[id]/phot
 
   const key = `deals/${d.id}/${randomUUID()}.${EXT[type]}`;
   await savePhoto(key, bytes, type);
+  let messageId: string;
   try {
-    await sendMessage(d.id, me.id, { photoKey: key });
+    messageId = await sendMessage(d.id, me.id, { photoKey: key });
   } catch (e) {
     if (e instanceof DealError) return Response.json({ error: e.message }, { status: 409 });
     throw e;
   }
   revalidatePath(`/deals/${d.id}`);
   flushEmailsSoon();
+  // The AI checker looks at the photo after the response goes out. Anything it flags goes to staff.
+  after(() => screenPhoto(messageId).then(flushEmailsSoon).catch((e) => console.error("Photo check failed", e)));
   return Response.json({ ok: true });
 }
