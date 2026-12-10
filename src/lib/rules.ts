@@ -134,3 +134,16 @@ export function isPickupOnly(category: string) {
 export function isHighValue(priceCents: number) {
   return priceCents > HIGH_VALUE_CENTS;
 }
+
+/**
+ * Yabe keeps this much of its own money in Stripe on top of what open deals hold,
+ * as a cushion for chargebacks and Stripe's monthly fees. Everything above it is
+ * Yabe's to send to the business bank account.
+ */
+export const STRIPE_CUSHION_CENTS = 100_00;
+
+/** Smallest payout to Yabe's bank worth making. */
+export const MIN_BANK_PAYOUT_CENTS = 10_00;
+
+/** Stripe activity this recent isn't checked yet: Yabe's own record of it may still be on its way. */
+export const SYNC_SETTLE_MINUTES = 15;

@@ -6,6 +6,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { removeListing, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember, waiveSellerCharge } from "@/lib/admin";
+import { logStaffAction } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
@@ -41,6 +42,8 @@ import {
 import { closeListing, createListing } from "@/lib/listings";
 import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
+import { resolveMoneyIssue } from "@/lib/money-report";
+import { emailNewIssues, syncStripe } from "@/lib/stripe-sync";
 import { testToolsOn } from "@/lib/test-tools";
 
 export type FormState = { error?: string; fieldErrors?: FieldErrors; values?: Record<string, string> };
@@ -390,7 +393,16 @@ function parseDecision(form: FormData): DisputeDecision | string {
   }
 }
 
-async function staffStep(form: FormData, returnTo: string, run: (staffId: string) => Promise<unknown>, paths: string[]): Promise<FormState> {
+type Audit = { action: string; target: { type: string; id: string }; details?: Record<string, unknown> };
+
+/** Runs a staff step, and writes it to the staff activity log once it worked. */
+async function staffStep(
+  form: FormData,
+  returnTo: string,
+  audit: Audit,
+  run: (staffId: string) => Promise<unknown>,
+  paths: string[],
+): Promise<FormState> {
   const me = await requireAdmin(returnTo);
   try {
     await run(me.id);
@@ -398,6 +410,7 @@ async function staffStep(form: FormData, returnTo: string, run: (staffId: string
     if (e instanceof DealError) return { error: e.message, values: formValues(form) };
     throw e;
   }
+  await logStaffAction(me.id, audit.action, audit.target, audit.details);
   flushEmailsSoon();
   for (const p of paths) revalidatePath(p);
   return {};
@@ -410,7 +423,7 @@ export async function resolveDisputeAction(_prev: FormState, form: FormData): Pr
   if (typeof decision === "string") return { error: decision, values: formValues(form) };
   const explanation = staffExplanation(form);
   if (typeof explanation !== "string") return explanation;
-  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => resolveDispute(dealId, staffId, decision, explanation), [
+  return staffStep(form, `/admin/deals/${dealId}`, { action: `Settled a problem: ${decision.kind}`, target: { type: "deal", id: dealId }, details: { decision, explanation } }, (staffId) => resolveDispute(dealId, staffId, decision, explanation), [
     "/admin",
     `/admin/deals/${dealId}`,
     `/deals/${dealId}`,
@@ -425,7 +438,7 @@ export async function staffCancelDealAction(_prev: FormState, form: FormData): P
   const raw = form.get("fault") ?? "none";
   if (raw !== "none" && raw !== "buyer" && raw !== "seller") return { error: "Choose whose side it fell through on.", values: formValues(form) };
   const fault: Fault = raw;
-  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => staffCancelDeal(dealId, staffId, explanation, fault), [
+  return staffStep(form, `/admin/deals/${dealId}`, { action: "Ended a deal", target: { type: "deal", id: dealId }, details: { fault, explanation } }, (staffId) => staffCancelDeal(dealId, staffId, explanation, fault), [
     "/admin",
     `/admin/deals/${dealId}`,
     `/deals/${dealId}`,
@@ -435,23 +448,23 @@ export async function staffCancelDealAction(_prev: FormState, form: FormData): P
 
 export async function suspendMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
   const id = String(form.get("memberId") ?? "");
-  return staffStep(form, `/admin/members/${id}`, (staffId) => suspendMember(staffId, id), [`/admin/members/${id}`, "/"]);
+  return staffStep(form, `/admin/members/${id}`, { action: "Suspended a member", target: { type: "member", id } }, (staffId) => suspendMember(staffId, id), [`/admin/members/${id}`, "/"]);
 }
 
 export async function unsuspendMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
   const id = String(form.get("memberId") ?? "");
-  return staffStep(form, `/admin/members/${id}`, () => unsuspendMember(id), [`/admin/members/${id}`]);
+  return staffStep(form, `/admin/members/${id}`, { action: "Unsuspended a member", target: { type: "member", id } }, () => unsuspendMember(id), [`/admin/members/${id}`]);
 }
 
 export async function renameMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
   const id = String(form.get("memberId") ?? "");
-  return staffStep(form, `/admin/members/${id}`, () => renameMember(id, String(form.get("name") ?? "")), [`/admin/members/${id}`]);
+  return staffStep(form, `/admin/members/${id}`, { action: "Renamed a member", target: { type: "member", id }, details: { name: String(form.get("name") ?? "") } }, () => renameMember(id, String(form.get("name") ?? "")), [`/admin/members/${id}`]);
 }
 
 export async function waiveSellerChargeAction(_prev: FormState, form: FormData): Promise<FormState> {
   const chargeId = String(form.get("chargeId") ?? "");
   const memberId = String(form.get("memberId") ?? "");
-  return staffStep(form, `/admin/members/${memberId}`, (staffId) => waiveSellerCharge(staffId, chargeId), [`/admin/members/${memberId}`]);
+  return staffStep(form, `/admin/members/${memberId}`, { action: "Waived a cancellation fee", target: { type: "member", id: memberId }, details: { chargeId } }, (staffId) => waiveSellerCharge(staffId, chargeId), [`/admin/members/${memberId}`]);
 }
 
 export async function removeListingAction(_prev: FormState, form: FormData): Promise<FormState> {
@@ -460,5 +473,29 @@ export async function removeListingAction(_prev: FormState, form: FormData): Pro
   if (reason.length < 10 || reason.length > 1000) {
     return { error: "Tell the buyer why in a sentence or two (they get it by email).", values: formValues(form) };
   }
-  return staffStep(form, `/listings/${id}`, () => removeListing(id, reason), [`/listings/${id}`, "/"]);
+  return staffStep(form, `/listings/${id}`, { action: "Removed a listing", target: { type: "listing", id }, details: { reason } }, () => removeListing(id, reason), [`/listings/${id}`, "/"]);
+}
+
+export async function syncMoneyAction(_prev: FormState, form: FormData): Promise<FormState> {
+  void form;
+  const me = await requireAdmin("/admin/money");
+  try {
+    const r = await syncStripe();
+    await emailNewIssues(r.newIssues);
+  } catch (e) {
+    return { error: `Couldn't check with Stripe: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  await logStaffAction(me.id, "Checked the books against Stripe", { type: "money", id: "sync" });
+  flushEmailsSoon();
+  revalidatePath("/admin/money");
+  return {};
+}
+
+export async function resolveMoneyIssueAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const id = String(form.get("issueId") ?? "");
+  const note = String(form.get("note") ?? "").trim();
+  if (note.length < 5 || note.length > 1000) return { error: "Say in a sentence what you found or did.", values: formValues(form) };
+  return staffStep(form, "/admin/money", { action: "Closed a money issue", target: { type: "money_issue", id }, details: { note } }, (staffId) => resolveMoneyIssue(id, staffId, note), [
+    "/admin/money",
+  ]);
 }
