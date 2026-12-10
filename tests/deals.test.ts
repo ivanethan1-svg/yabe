@@ -128,8 +128,10 @@ describe("deals", () => {
     expect((await getDealForUser(dealId, "maya"))).toMatchObject({ priceCents: 95_00, counterCents: null });
     await expect(answerCounter(dealId, "maya", true)).rejects.toThrow(/no counter/);
 
+    const before = (await getDealForUser(dealId, "maya"))!.shippingCents;
     await counterOffer(dealId, "jordan", 600_00);
     await answerCounter(dealId, "maya", true);
+    expect((await getDealForUser(dealId, "maya"))!.shippingCents).toBe(before + 4_00); // signature fee
     await expect(confirmDeal(dealId, "jordan")).rejects.toThrow(/photo/);
   });
 
