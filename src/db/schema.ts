@@ -256,7 +256,15 @@ export const payment = pgTable(
     itemCents: integer("item_cents").notNull(),
     shippingCents: integer("shipping_cents").notNull(),
     protectionCents: integer("protection_cents").notNull(),
+    /** What the buyer pays. Includes sales tax once they've paid (Stripe works out the tax on the Checkout page). */
     totalCents: integer("total_cents").notNull(),
+    /** Sales tax Stripe Tax charged on this payment. Owed to the state, never Yabe's money. For the books. */
+    taxCents: integer("tax_cents").notNull().default(0),
+    /** The part of the refunds that was sales tax given back. For the books. */
+    taxRefundedCents: integer("tax_refunded_cents").notNull().default(0),
+    /** Where the tax was worked out for: the buyer's state and ZIP (shipping address, or billing for pickups). */
+    taxState: text("tax_state"),
+    taxPostalCode: text("tax_postal_code"),
     status: paymentStatus("status").notNull().default("pending"),
     /** Stripe transfer that paid the seller, once released. */
     transferId: text("transfer_id"),

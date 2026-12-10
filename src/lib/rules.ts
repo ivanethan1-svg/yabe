@@ -109,6 +109,20 @@ export const SELLER_FAULT_FEE_MAX_CENTS = 25_00;
 export const CARD_FEE_RATE = 0.029;
 export const CARD_FEE_FIXED_CENTS = 30;
 
+/**
+ * Sales tax (Ethan, Dec 10: Stripe Tax). Yabe is the marketplace facilitator, so it
+ * collects tax for the states it's registered in (Texas first); Stripe charges no tax
+ * elsewhere until Yabe registers there. Prices are before tax; tax is added on top.
+ * Stripe product tax codes, one per line on the Checkout page:
+ * - the item: general tangible goods
+ * - shipping: Stripe's "shipping" code (Texas taxes delivery of taxable goods)
+ * - buyer protection: treated as part of the item's sale price, so taxed like the
+ *   item. The cautious choice; an accountant should confirm it.
+ */
+export const TAX_CODE_ITEM = "txcd_99999999";
+export const TAX_CODE_SHIPPING = "txcd_92010001";
+export const TAX_CODE_BUYER_PROTECTION = "txcd_99999999";
+
 /** Listing prices and counter-offers are whole dollars between $5 and $10,000 (Ethan, Dec 2026; $5 floor Dec 10). */
 export const MIN_PRICE_CENTS = 5_00;
 export const MAX_PRICE_CENTS = 10_000_00;

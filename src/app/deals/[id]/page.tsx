@@ -191,7 +191,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
                 <p className="note"><b>{otherName} countered at {now}</b> (your price was {was}).</p>
                 <ActionButton action={acceptCounterAction} fields={fields} label={`Accept ${now}`} />
                 <small className="who">
-                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the buyer protection fee.
+                  You&apos;d pay {formatMoney(buyerTotal(d.counterCents, d.shippingCents))} in total, with shipping and the buyer protection fee, plus sales tax if it applies to your address.
                 </small>
                 <ActionButton action={declineCounterAction} fields={fields} label={`Decline, keep ${was}`} className="btn ghost wide" />
               </>,
@@ -448,6 +448,9 @@ function Summary({ d }: { d: DealView }) {
           <span>Buyer protection ({BUYER_PROTECTION_LABEL})</span><span>{formatMoney(buyerProtectionFee(d.priceCents))}</span>
           <span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span>
         </div>
+        <p className="who" style={{ margin: 0 }}>
+          Plus sales tax where it applies (Texas addresses for now). Checkout shows the exact amount for your address.
+        </p>
         {isHighValue(d.priceCents) && !pickup && (
           <p className="who" style={{ margin: 0 }}>
             Over $500: delivery needs your signature. Shipping includes the carrier&apos;s {formatMoney(SIGNATURE_FEE_CENTS)} signature fee.

@@ -44,3 +44,13 @@ describe("money", () => {
     expect(formatMoney(1_234_50)).toBe("$1,234.50");
   });
 });
+
+describe("sales tax share", () => {
+  it("splits tax in proportion to the pre-tax amount", async () => {
+    const { taxShare, withTax } = await import("@/lib/money");
+    const p = { totalCents: 115_50 + 9_53, taxCents: 9_53 };
+    expect(taxShare(p, 20_00)).toBe(1_65);
+    expect(withTax(p, 115_50)).toBe(p.totalCents);
+    expect(taxShare({ totalCents: 115_50, taxCents: 0 }, 20_00)).toBe(0);
+  });
+});

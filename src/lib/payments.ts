@@ -45,6 +45,7 @@ import {
   sellerFaultFee,
   sellerFee,
   sellerPayout,
+  withTax,
 } from "./money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
@@ -58,6 +59,9 @@ import {
   PICKUP_AUTO_CONFIRM_DAYS,
   SHIP_WITHIN_BUSINESS_DAYS,
   SHIPS_TO_COUNTRIES,
+  TAX_CODE_BUYER_PROTECTION,
+  TAX_CODE_ITEM,
+  TAX_CODE_SHIPPING,
 } from "./rules";
 import { PARCELS } from "./shipping-quote";
 import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
@@ -168,32 +172,59 @@ export async function onAccountUpdated(accountId: string) {
 // Buyer pays
 // ---------------------------------------------------------------------------
 
+/**
+ * Whether Stripe Tax is set up (Yabe's head office address saved in Stripe), so
+ * Checkout can add sales tax. With a live key it must be: Yabe has to collect
+ * Texas sales tax on every real order, so payments stop rather than go untaxed.
+ * In test mode, checkout still works without it.
+ */
+export async function salesTaxReady() {
+  const settings = await getStripe().tax.settings.retrieve();
+  if (settings.status === "active") return true;
+  if (process.env.STRIPE_SECRET_KEY?.startsWith("sk_live_")) {
+    throw new DealError("Payments are paused: sales tax isn't set up in Stripe yet. Contact Yabe support.");
+  }
+  console.warn("Stripe Tax isn't set up (no head office address in Stripe), so checkout charges no sales tax.");
+  return false;
+}
+
 /** Opens a Stripe Checkout page for the buyer. Returns its URL. */
 export async function startCheckout(dealId: string, buyerId: string, origin: string) {
+  const tax = await salesTaxReady();
   return db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canPay(facts, role));
     const [l] = await tx.select({ title: listing.title }).from(listing).where(eq(listing.id, d.listingId));
     const protection = buyerProtectionFee(d.priceCents);
     const total = buyerTotal(d.priceCents, d.shippingCents);
-    const line = (name: string, cents: number) => ({
+    // Prices are before tax ("exclusive"): Stripe Tax adds tax on top for the buyer's address.
+    const line = (name: string, cents: number, taxCode: string) => ({
       quantity: 1,
-      price_data: { currency: "usd", unit_amount: cents, product_data: { name } },
+      price_data: {
+        currency: "usd",
+        unit_amount: cents,
+        ...(tax ? { tax_behavior: "exclusive" as const } : {}),
+        product_data: { name, ...(tax ? { tax_code: taxCode } : {}) },
+      },
     });
     const session = await getStripe().checkout.sessions.create({
       mode: "payment",
       // Cards only: they settle right away, so Yabe can hold and release the money reliably.
       allowed_payment_method_types: ["card"],
       line_items: [
-        line(l.title, d.priceCents),
-        ...(d.shippingCents > 0 ? [line("Shipping", d.shippingCents)] : []),
-        line(`Yabe buyer protection (${BUYER_PROTECTION_LABEL})`, protection),
+        line(l.title, d.priceCents, TAX_CODE_ITEM),
+        ...(d.shippingCents > 0 ? [line("Shipping", d.shippingCents, TAX_CODE_SHIPPING)] : []),
+        line(`Yabe buyer protection (${BUYER_PROTECTION_LABEL})`, protection, TAX_CODE_BUYER_PROTECTION),
       ],
+      ...(tax ? { automatic_tax: { enabled: true } } : {}),
       payment_intent_data: { transfer_group: d.id, metadata: { deal_id: d.id } },
       // The phone goes on shipping labels (USPS needs one for a return label from the buyer).
       ...(d.shippingCents > 0
         ? { shipping_address_collection: { allowed_countries: [...SHIPS_TO_COUNTRIES] }, phone_number_collection: { enabled: true } }
-        : {}),
+        : // Local pickup ships nowhere, so sales tax goes by the buyer's billing address.
+          tax
+          ? { billing_address_collection: "required" as const }
+          : {}),
       metadata: { deal_id: d.id },
       client_reference_id: d.id,
       success_url: `${origin}/deals/${d.id}?paid=1`,
@@ -233,24 +264,53 @@ export async function onCheckoutCompleted(sessionId: string) {
     const { d, facts } = await lockDeal(tx, p.dealId, null);
     const now = new Date();
 
-    // Stripe must have charged exactly what Yabe asked for, in dollars. Anything
-    // else (a deal already paid in another tab, or a mismatch) is given back.
-    const wrongAmount = session.amount_total !== p.totalCents || session.currency !== "usd";
-    if (wrongAmount) console.error(`Checkout ${sessionId} charged ${session.amount_total} ${session.currency}, expected ${p.totalCents} usd`);
+    // Stripe must have charged exactly what Yabe asked for, in dollars, plus the
+    // sales tax Stripe Tax added. Anything else (a deal already paid in another
+    // tab, or a mismatch) is given back.
+    const taxCents = session.total_details?.amount_tax ?? 0;
+    const charged = session.amount_total ?? 0;
+    const wrongAmount =
+      (session.amount_subtotal ?? charged - taxCents) !== p.totalCents ||
+      charged !== p.totalCents + taxCents ||
+      taxCents < 0 ||
+      session.currency !== "usd";
+    if (wrongAmount) console.error(`Checkout ${sessionId} charged ${charged} ${session.currency} (tax ${taxCents}), expected ${p.totalCents} usd before tax`);
     if (d.stage !== "confirmed" || wrongAmount) {
       const refund = await stripe.refunds.create({ payment_intent: pi.id }, { idempotencyKey: `dup-${p.id}` });
       await tx
         .update(payment)
-        .set({ status: "refunded", paymentIntentId: pi.id, chargeId, refundId: refund.id, updatedAt: now })
+        .set({
+          status: "refunded",
+          paymentIntentId: pi.id,
+          chargeId,
+          refundId: refund.id,
+          totalCents: charged,
+          refundedCents: charged,
+          taxCents,
+          taxRefundedCents: taxCents,
+          updatedAt: now,
+        })
         .where(eq(payment.id, p.id));
       return;
     }
 
+    const ship = session.collected_information?.shipping_details;
+    // Stripe Tax uses the shipping address, or the billing address when nothing ships.
+    const taxAddress = ship?.address ?? session.customer_details?.address;
     await tx
       .update(payment)
-      .set({ status: "succeeded", paymentIntentId: pi.id, chargeId, stripeFeeCents, updatedAt: now })
+      .set({
+        status: "succeeded",
+        paymentIntentId: pi.id,
+        chargeId,
+        stripeFeeCents,
+        totalCents: charged,
+        taxCents,
+        taxState: taxAddress?.state ?? null,
+        taxPostalCode: taxAddress?.postal_code ?? null,
+        updatedAt: now,
+      })
       .where(eq(payment.id, p.id));
-    const ship = session.collected_information?.shipping_details;
     const phone = session.customer_details?.phone?.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "") || undefined;
     const shipTo: Address | null =
       ship?.address?.line1 && ship.address.city && ship.address.state && ship.address.postal_code
@@ -269,7 +329,7 @@ export async function onCheckoutCompleted(sessionId: string) {
     await note(
       tx,
       d.id,
-      `${buyer} paid ${formatMoney(p.totalCents)}. Yabe holds the money until delivery. ` +
+      `${buyer} paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until delivery. ` +
         `The seller has ${SHIP_WITHIN_BUSINESS_DAYS} business days to ship or hand it over.`,
     );
     const by = shipDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
@@ -290,7 +350,7 @@ export async function onCheckoutCompleted(sessionId: string) {
       d.id,
       "buyer",
       "Payment received",
-      `You paid ${formatMoney(p.totalCents)}. Yabe holds the money until you have the item. The seller has until ${by} to ${pickup ? "hand it over" : "ship"}. ` +
+      `You paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until you have the item. The seller has until ${by} to ${pickup ? "hand it over" : "ship"}. ` +
         `If they haven't by ${autoRefundDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}, Yabe refunds you automatically.`,
     );
   });
@@ -679,9 +739,19 @@ async function refundBuyer(tx: Tx, dealId: string, idempotencyKey: string, cents
   );
   const refundedCents = p.refundedCents + amount;
   const full = refundedCents >= p.totalCents;
+  // The sales tax part of this refund, in proportion (Stripe Tax lowers the tax it
+  // reports the same way). A full refund gives back all the tax that's left.
+  const taxLeft = p.taxCents - p.taxRefundedCents;
+  const taxBack = full ? taxLeft : Math.min(taxLeft, p.totalCents ? Math.round((amount * p.taxCents) / p.totalCents) : 0);
   await tx
     .update(payment)
-    .set({ status: full ? "refunded" : "succeeded", refundId: refund.id, refundedCents, updatedAt: new Date() })
+    .set({
+      status: full ? "refunded" : "succeeded",
+      refundId: refund.id,
+      refundedCents,
+      taxRefundedCents: p.taxRefundedCents + taxBack,
+      updatedAt: new Date(),
+    })
     .where(eq(payment.id, p.id));
   return { p, amount };
 }
@@ -833,19 +903,26 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
       if (!Number.isInteger(cents) || cents < 1_00 || cents >= d.priceCents) {
         throw new DealError(`A partial refund must be at least $1 and less than the ${formatMoney(d.priceCents)} price. For everything, choose a full refund.`);
       }
-      await refundBuyer(tx, d.id, "dispute-partial", cents, "dispute");
+      // The price comes down by `cents`, so the sales tax on that part goes back too.
+      const [paid] = await tx
+        .select()
+        .from(payment)
+        .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
+      const back = paid ? withTax(paid, cents) : cents;
+      const taxNote = back > cents ? ` (including ${formatMoney(back - cents)} sales tax)` : "";
+      await refundBuyer(tx, d.id, "dispute-partial", back, "dispute");
       await releaseToSeller(
         tx,
         d.id,
-        `Yabe reviewed the problem: ${buyer} keeps the item and gets ${formatMoney(cents)} back. ${explanation}`,
+        `Yabe reviewed the problem: ${buyer} keeps the item and gets ${formatMoney(back)}${taxNote} back. ${explanation}`,
         cents,
       );
       await emailDealParty(
         tx,
         d.id,
         "buyer",
-        `You've been refunded ${formatMoney(cents)}`,
-        `Yabe reviewed your problem report. You keep the item and get ${formatMoney(cents)} back. ` +
+        `You've been refunded ${formatMoney(back)}`,
+        `Yabe reviewed your problem report. You keep the item and get ${formatMoney(back)}${taxNote} back. ` +
           `It usually shows on your card within 5 to 10 business days.\n\n${explanation}`,
       );
       record = { refundCents: cents };
@@ -958,8 +1035,9 @@ export async function finishReturn(dealId: string) {
     if (!p) throw new Error(`Deal ${d.id} has no payment to refund.`);
     const buyerAtFault = settled?.returnPaidBy === "buyer";
     const labelCost = buyerAtFault ? (label?.labelCostCents ?? 0) : 0;
-    // Buyer at fault: Yabe keeps its fees and the shipping it already paid for.
-    const kept = buyerAtFault ? p.shippingCents + p.protectionCents : 0;
+    // Buyer at fault: Yabe keeps its fees and the shipping it already paid for,
+    // and the sales tax charged on them.
+    const kept = buyerAtFault ? withTax(p, p.shippingCents + p.protectionCents) : 0;
     const owed = Math.max(0, p.totalCents - p.refundedCents - kept - labelCost);
     if (owed > 0) await refundBuyer(tx, d.id, "return-refund", owed, "return");
     const now = new Date();
@@ -971,7 +1049,7 @@ export async function finishReturn(dealId: string) {
       d.id,
       `The return was delivered back to the seller. ${buyer} was refunded ${formatMoney(owed)}` +
         (buyerAtFault
-          ? ` (Yabe kept ${formatMoney(kept)} for shipping and buyer protection, and ${formatMoney(labelCost)} for the return label was taken off).`
+          ? ` (Yabe kept ${formatMoney(kept)} for shipping and buyer protection${p.taxCents ? " with their sales tax" : ""}, and ${formatMoney(labelCost)} for the return label was taken off).`
           : "."),
     );
     await emailDealParty(
@@ -1023,7 +1101,7 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
         .from(payment)
         .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
       if (fault === "buyer" && p) {
-        kept = Math.min(p.shippingCents + p.protectionCents, p.totalCents - p.refundedCents);
+        kept = Math.min(withTax(p, p.shippingCents + p.protectionCents), p.totalCents - p.refundedCents);
         const rest = p.totalCents - p.refundedCents - kept;
         if (rest > 0) refunded = (await refundBuyer(tx, d.id, "staff-refund", rest, "staff")).amount;
       } else {
