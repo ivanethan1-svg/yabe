@@ -3,6 +3,7 @@ import { Archivo, Inter } from "next/font/google";
 import Link from "next/link";
 import { signOut } from "./actions";
 import { NavLinks } from "@/components/nav-links";
+import { isAdmin } from "@/lib/admin";
 import { getCurrentUser } from "@/lib/session";
 import "./globals.css";
 
@@ -32,6 +33,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <div className="account">
               {me ? (
                 <>
+                  {isAdmin(me) && <Link href="/admin" style={{ color: "#fff", fontWeight: 700 }}>Staff</Link>}
                   <span>{me.name}</span>
                   <form action={signOut}>
                     <button className="btn ghost" style={{ color: "#fff" }}>Sign out</button>
@@ -47,6 +49,11 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         </header>
         <main>{children}</main>
+        <footer className="sitefoot">
+          <span>© {new Date().getFullYear()} Yabe</span>
+          <Link href="/terms">Terms of Service</Link>
+          <Link href="/privacy">Privacy Policy</Link>
+        </footer>
       </body>
     </html>
   );

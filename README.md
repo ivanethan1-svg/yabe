@@ -15,7 +15,9 @@ Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
 | 3. Stripe test-mode payments and holds | Done, tested against real Stripe test mode (payment, refund, seller sign-up, payout) |
 | 4. Shipping labels and tracking | Done, tested against Shippo test mode (webhook not yet registered: needs the live site) |
 
-Not built yet: an admin page for disputes, emails, terms and privacy pages.
+Also built: a staff page for reported problems (`/admin`), emails for each step of a deal, email confirmation at
+sign-up and password reset, and draft Terms of Service and Privacy Policy pages (`/terms`, `/privacy`, pending
+lawyer review; their numbers come from `src/lib/rules.ts`).
 
 The marketplace rules (categories, fees, $500 threshold, pickup-only categories) live in `src/lib/rules.ts`.
 
@@ -35,6 +37,9 @@ Money is stored in whole cents.
 | `/deals`, `/deals/[id]` | Your deals, and a deal's chat, steps and actions |
 | `/payouts` | Seller payout setup (Stripe) |
 | `/sellers/[id]` | A seller's public page, also sent to Stripe as the seller's website |
+| `/terms`, `/privacy` | Draft Terms of Service and Privacy Policy |
+| `/forgot-password`, `/reset-password` | Password reset by email |
+| `/admin`, `/admin/disputes/[id]` | Staff only: review a reported problem (chat, photos, tracking, money) and pay the seller or refund the buyer |
 
 ## Run it on your computer
 
@@ -92,6 +97,17 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
   `https://<site>/api/shippo/webhook?token=<SHIPPO_WEBHOOK_TOKEN>` for `track_updated` in Shippo. Without a key,
   sellers type in their own tracking number.
 - Furniture is local pickup only: the seller's ZIP must share its first three digits with the buyer's.
+
+## Emails (Resend)
+
+- Each step of a deal emails the person who needs to act: offer accepted, counter-offer, confirmed, paid, shipped,
+  delivered, problem reported, settled, paid out, and new chat messages (at most one email per deal every 30 minutes).
+- Deal emails are saved in the `email_outbox` table in the same transaction as the change, then sent right after
+  the response. Failed sends are retried by the daily job.
+- With `RESEND_API_KEY` and `EMAIL_FROM` set, new accounts must confirm their email before they can sign in.
+  Without them, nothing is sent (emails go to the server log) and confirmation is off.
+- Staff: accounts listed in `ADMIN_EMAILS` (with a confirmed email) see a "Staff" link and get an email for each
+  reported problem.
 
 ## Put it online (Vercel + Neon)
 

@@ -145,6 +145,7 @@ export const listing = pgTable(
  * disputed   – buyer reported a problem; money stays on hold
  * completed  – seller paid out
  * cancelled  – someone backed out before payment
+ * refunded   – Yabe staff refunded the buyer after a reported problem
  */
 export const dealStage = pgEnum("deal_stage", [
   "talking",
@@ -155,6 +156,7 @@ export const dealStage = pgEnum("deal_stage", [
   "disputed",
   "completed",
   "cancelled",
+  "refunded",
 ]);
 
 export const deal = pgTable(
@@ -297,12 +299,40 @@ export const dispute = pgTable(
       .references(() => user.id),
     reason: text("reason").notNull(),
     status: disputeStatus("status").notNull().default("open"),
-    /** Filled in by Yabe staff when they decide (admin page comes later). */
+    /** What Yabe staff decided: "seller" (seller paid) or "buyer" (buyer refunded). */
+    decision: text("decision"),
+    /** Staff's explanation, shown to both sides in the chat. */
     outcome: text("outcome"),
+    resolvedById: text("resolved_by_id").references(() => user.id),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     resolvedAt: timestamp("resolved_at"),
   },
   (t) => [index("dispute_deal_idx").on(t.dealId)],
+);
+
+// ---------------------------------------------------------------------------
+// Emails waiting to go out. Saved in the same transaction as the change they
+// describe, so an email is only sent for something that really happened, and
+// a failed send is retried later instead of being lost.
+// ---------------------------------------------------------------------------
+
+export const emailOutbox = pgTable(
+  "email_outbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    to: text("to").notNull(),
+    subject: text("subject").notNull(),
+    /** Plain text paragraphs, separated by blank lines. */
+    body: text("body").notNull(),
+    /** Optional button link (a path on this site, like /deals/123) and its label. */
+    linkPath: text("link_path"),
+    linkLabel: text("link_label"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("email_outbox_unsent_idx").on(t.sentAt, t.createdAt)],
 );
 
 // ---------------------------------------------------------------------------
@@ -317,6 +347,7 @@ export const rateLimit = pgTable("rate_limit", {
 });
 
 export type User = typeof user.$inferSelect;
+export type Dispute = typeof dispute.$inferSelect;
 export type Payment = typeof payment.$inferSelect;
 export type Deal = typeof deal.$inferSelect;
 export type DealStage = (typeof dealStage.enumValues)[number];

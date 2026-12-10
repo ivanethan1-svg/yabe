@@ -37,6 +37,7 @@ import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
 import { shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
+import { flushEmailsSoon } from "@/lib/email";
 import { shippoConfigured } from "@/lib/shippo";
 import { testToolsOn as testTools } from "@/lib/test-tools";
 import { eq } from "drizzle-orm";
@@ -56,6 +57,7 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
   if (!d) notFound();
   if (paid && d.role === "buyer" && d.stage === "confirmed") {
     await reconcileCheckouts(d.id);
+    flushEmailsSoon();
     d = (await getDealForUser(id, me.id))!;
   }
   const [messages, [ship], [seller]] = await Promise.all([
@@ -326,8 +328,15 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
     case "disputed":
       return (
         <p className="note">
-          <b>Problem reported.</b> Yabe is reviewing the chat and photos, and the money stays on hold. If a return is
-          needed, whoever is at fault pays for it.
+          <b>Problem reported.</b> Yabe is reviewing the chat, photos and tracking, and the money stays on hold. Add
+          anything that helps in the chat. If a return is needed, whoever is at fault pays for it.
+        </p>
+      );
+
+    case "refunded":
+      return (
+        <p className="note">
+          <b>Refunded.</b> Yabe reviewed the problem and refunded the buyer. The reason is in the chat.
         </p>
       );
 
