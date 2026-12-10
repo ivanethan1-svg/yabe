@@ -45,6 +45,13 @@ export const SELLER_FEE_RATE = 0.08;
 export const BUYER_PROTECTION_RATE = 0.03;
 /** Over this price (in cents) the seller must send a photo and delivery needs a signature. */
 export const HIGH_VALUE_CENTS = 500_00;
+
+/**
+ * Added to the buyer's shipping quote when a signature is required (over $500),
+ * since the carrier charges for it (Ethan approved, Dec 2026). About what USPS
+ * charges for signature confirmation through Shippo.
+ */
+export const SIGNATURE_FEE_CENTS = 4_00;
 /** Days the buyer has to report a problem after delivery, and before the automatic payout. */
 export const DISPUTE_WINDOW_DAYS = 3;
 

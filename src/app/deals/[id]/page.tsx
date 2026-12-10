@@ -29,7 +29,7 @@ import {
 } from "@/lib/deal-rules";
 import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
 import { buyerProtectionFee, buyerTotal, formatMoney, sellerFee, sellerPayout } from "@/lib/money";
-import { isHighValue, isPickupOnly } from "@/lib/rules";
+import { isHighValue, isPickupOnly, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
@@ -346,7 +346,9 @@ function Summary({ d }: { d: DealView }) {
           <span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span>
         </div>
         {isHighValue(d.priceCents) && !pickup && (
-          <p className="who" style={{ margin: 0 }}>Over $500: delivery needs your signature.</p>
+          <p className="who" style={{ margin: 0 }}>
+            Over $500: delivery needs your signature. Shipping includes the carrier&apos;s {formatMoney(SIGNATURE_FEE_CENTS)} signature fee.
+          </p>
         )}
       </>
     );

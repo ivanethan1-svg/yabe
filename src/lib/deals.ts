@@ -17,7 +17,7 @@ import {
 } from "./deal-rules";
 import { formatMoney } from "./money";
 import { isPickupOnly } from "./rules";
-import { isLocal, shippingQuoteCents } from "./shipping-quote";
+import { isLocal, requoteForPrice, shippingQuoteCents } from "./shipping-quote";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -230,7 +230,7 @@ export async function acceptListing(listingId: string, sellerId: string, shipFro
     if (pickup && !isLocal(shipFromZip, l.shipToZip)) {
       throw new DealError(`Furniture is local pickup only, and you're not near ZIP ${l.shipToZip}.`);
     }
-    const shippingCents = shippingQuoteCents(l.category, shipFromZip, l.shipToZip);
+    const shippingCents = shippingQuoteCents(l.category, shipFromZip, l.shipToZip, l.priceCents);
     await tx.update(listing).set({ status: "talking", updatedAt: new Date() }).where(eq(listing.id, l.id));
     const [d] = await tx
       .insert(deal)
@@ -310,8 +310,9 @@ export async function answerCounter(dealId: string, buyerId: string, accept: boo
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canAnswerCounter(facts, role));
     const counter = d.counterCents!;
+    const shippingCents = requoteForPrice(d.shippingCents, d.priceCents, counter);
     const patch = accept
-      ? { priceCents: counter, counterCents: null, buyerConfirmedAt: null, sellerConfirmedAt: null }
+      ? { priceCents: counter, shippingCents, counterCents: null, buyerConfirmedAt: null, sellerConfirmedAt: null }
       : { counterCents: null };
     await tx.update(deal).set({ ...patch, updatedAt: new Date() }).where(eq(deal.id, d.id));
     const name = await nameOf(tx, buyerId);
@@ -319,7 +320,9 @@ export async function answerCounter(dealId: string, buyerId: string, accept: boo
       tx,
       d.id,
       accept
-        ? `${name} accepted the counter. The price is now ${formatMoney(counter)}. Both sides confirm when ready.`
+        ? `${name} accepted the counter. The price is now ${formatMoney(counter)}` +
+            (shippingCents !== d.shippingCents ? `, and shipping is ${formatMoney(shippingCents)}` : "") +
+            ". Both sides confirm when ready."
         : `${name} declined the counter of ${formatMoney(counter)}. The price stays ${formatMoney(d.priceCents)}.`,
     );
   });

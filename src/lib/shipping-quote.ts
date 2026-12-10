@@ -1,4 +1,4 @@
-import type { Category } from "./rules";
+import { isHighValue, SIGNATURE_FEE_CENTS, type Category } from "./rules";
 
 // Yabe's shipping estimate, charged to the buyer at checkout. Yabe then buys the
 // real label. If the label costs less, Yabe keeps the difference; if more, Yabe
@@ -31,12 +31,29 @@ export function zipRegion(zip: string): number {
   return 0;
 }
 
-/** Each region crossed adds 25% to the base price. */
-export function shippingQuoteCents(category: string, fromZip: string, toZip: string): number {
+/**
+ * Each region crossed adds 25% to the base price. Over $500, the signature
+ * confirmation fee is added on top.
+ */
+export function shippingQuoteCents(category: string, fromZip: string, toZip: string, priceCents: number): number {
   if (category === "Furniture") return 0; // local pickup
   const parcel = PARCELS[category as keyof typeof PARCELS] ?? PARCELS.Electronics;
   const regions = Math.abs(zipRegion(fromZip) - zipRegion(toZip));
-  return Math.round((parcel.baseCents * (1 + 0.25 * regions)) / 25) * 25; // to the nearest quarter
+  const postage = Math.round((parcel.baseCents * (1 + 0.25 * regions)) / 25) * 25; // to the nearest quarter
+  return postage + signatureFeeCents(priceCents);
+}
+
+export function signatureFeeCents(priceCents: number) {
+  return isHighValue(priceCents) ? SIGNATURE_FEE_CENTS : 0;
+}
+
+/**
+ * The quote after the price changes (an accepted counter-offer): adds or removes
+ * the signature fee if the new price crosses $500. Pickup deals stay at $0.
+ */
+export function requoteForPrice(shippingCents: number, oldPriceCents: number, newPriceCents: number) {
+  if (shippingCents === 0) return 0;
+  return shippingCents - signatureFeeCents(oldPriceCents) + signatureFeeCents(newPriceCents);
 }
 
 /** Pickup is "local" when both ZIPs share their first three digits (the same postal area). */

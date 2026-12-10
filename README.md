@@ -77,7 +77,8 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
 ## Shipping (Shippo test mode)
 
 - When a seller accepts, they enter the ZIP they ship from. Yabe's quote (`src/lib/shipping-quote.ts`: a base price
-  per category, plus 25% per region crossed) is fixed on the deal and the buyer pays it at checkout.
+  per category, plus 25% per region crossed, plus a $4 signature fee over $500) is fixed on the deal and the
+  buyer pays it at checkout. An accepted counter-offer that crosses $500 adds or removes the signature fee.
 - Stripe Checkout collects the buyer's street address.
 - The seller confirms their return address and phone (USPS requires the sender's phone and email; Yabe sends the
   seller's account email) and clicks "Get prepaid label". Yabe buys the cheapest label through Shippo, with
