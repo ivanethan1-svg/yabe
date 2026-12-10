@@ -155,3 +155,12 @@ a.row:hover { border-color: var(--cob2); }
 .log .m.sys { background: transparent; border-style: dashed; color: var(--mute); }
 .log .m small { display: block; color: var(--mute); font-size: 12px; margin-bottom: 4px; }
 .log img { max-width: 260px; max-height: 260px; border-radius: 8px; display: block; }
+
+/* Staff Money page */
+.ledger { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ledger th, .ledger td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.ledger th { color: var(--mute); font-weight: 600; }
+.ledger td.n, .ledger th.n { text-align: right; white-space: nowrap; }
+.ledger tr.total td { font-weight: 700; border-bottom: 0; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 24px; }
+.stats .panel strong { display: block; font: 700 22px var(--font-archivo), sans-serif; margin-top: 4px; }

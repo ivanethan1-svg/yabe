@@ -5,6 +5,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  serial,
   text,
   timestamp,
   uuid,
@@ -428,6 +429,97 @@ export const rateLimit = pgTable("rate_limit", {
   count: integer("count").notNull(),
   windowStart: timestamp("window_start").notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// The books: one row for every money event, written as it happens (or found
+// by the daily Stripe sync). Each row carries its own balanced journal lines,
+// so the daily Business Central entry is just these lines added up. Rows are
+// never changed or deleted: a correction is a new row.
+// ---------------------------------------------------------------------------
+
+/** One line of a journal entry. Amounts in cents; exactly one side is non-zero. */
+export type JournalLine = { account: string; debit: number; credit: number };
+
+export const moneyEntry = pgTable(
+  "money_entry",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** What makes the event unique, like "payment:ch_123" or "close:<deal id>". Stops double-recording. */
+    key: text("key").notNull().unique(),
+    /** payment, refund, deal_closed, card_fee, stripe_fee, chargeback, chargeback_won, bank_payout, bank_payout_failed, transfer_reversal, other */
+    kind: text("kind").notNull(),
+    /** No foreign key on purpose: the books outlive anything deleted from the site. */
+    dealId: uuid("deal_id"),
+    /** The Stripe object (charge, refund, transfer, payout, balance transaction). */
+    stripeId: text("stripe_id"),
+    /** How this changed Yabe's Stripe balance, in cents (+ in, - out). Checked against Stripe every day. */
+    stripeCents: integer("stripe_cents").notNull(),
+    lines: jsonb("lines").$type<JournalLine[]>().notNull(),
+    /** For the deal-by-deal backup sheet. */
+    memo: text("memo").notNull(),
+    /** When it happened (Stripe's time for things found in Stripe). The journal day comes from this. */
+    occurredAt: timestamp("occurred_at").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("money_entry_occurred_idx").on(t.occurredAt), index("money_entry_deal_idx").on(t.dealId)],
+);
+
+/** Something the daily checks found that a person should look at. */
+export const moneyIssue = pgTable(
+  "money_issue",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** One issue per problem, so the same thing isn't raised every day. */
+    key: text("key").notNull().unique(),
+    message: text("message").notNull(),
+    dealId: uuid("deal_id"),
+    stripeId: text("stripe_id"),
+    foundAt: timestamp("found_at").notNull().defaultNow(),
+    resolvedAt: timestamp("resolved_at"),
+    resolvedById: text("resolved_by_id").references(() => user.id),
+    resolution: text("resolution"),
+  },
+  (t) => [index("money_issue_open_idx").on(t.resolvedAt, t.foundAt)],
+);
+
+/** Each run of the Stripe sync, so staff can see how far the books are checked. */
+export const moneySync = pgTable("money_sync", {
+  id: serial("id").primaryKey(),
+  startedAt: timestamp("started_at").notNull().defaultNow(),
+  finishedAt: timestamp("finished_at"),
+  /** Stripe activity before this time has been read and checked. */
+  coveredTo: timestamp("covered_to"),
+  recorded: integer("recorded").notNull().default(0),
+  issues: integer("issues").notNull().default(0),
+  error: text("error"),
+});
+
+/** Every Stripe webhook received: stops double-processing and leaves a trail. */
+export const stripeEvent = pgTable("stripe_event", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  receivedAt: timestamp("received_at").notNull().defaultNow(),
+  processedAt: timestamp("processed_at"),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+});
+
+/** What staff did, and when. Never edited. */
+export const staffAction = pgTable(
+  "staff_action",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    staffId: text("staff_id")
+      .notNull()
+      .references(() => user.id),
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("staff_action_created_idx").on(t.createdAt)],
+);
 
 export type User = typeof user.$inferSelect;
 export type Dispute = typeof dispute.$inferSelect;
