@@ -4,7 +4,7 @@ import { staffCancelDealAction } from "@/app/actions";
 import { chatOpenToStaff, getDealCase, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { getMessages } from "@/lib/deals";
-import { formatMoney, sellerPayout } from "@/lib/money";
+import { formatMoney, sellerFaultFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { StaffForm } from "../../staff-form";
 import { ResolveForm } from "./resolve-form";
@@ -151,6 +151,8 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 dealId={d.id}
                 payout={formatMoney(sellerPayout(d.priceCents))}
                 refund={formatMoney(paid.totalCents)}
+                buyerAtFaultRefund={formatMoney(d.priceCents)}
+                faultFee={formatMoney(sellerFaultFee(d.priceCents))}
                 price={formatMoney(d.priceCents)}
                 sellerName={c.sellerName}
                 buyerName={c.buyerName}
@@ -165,12 +167,31 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
               <p className="note">
                 {d.stage === "talking" || d.stage === "confirmed"
                   ? "Cancels it. Nothing has been charged."
-                  : `Refunds the buyer everything they paid${paid ? ` (${formatMoney(paid.totalCents - paid.refundedCents)})` : ""}. The seller isn't paid.`}{" "}
+                  : "Refunds the buyer and the seller isn't paid."}{" "}
                 The listing comes down. Use this for lost packages, scams, or anything else that can&apos;t finish.
               </p>
               <StaffForm
                 action={staffCancelDealAction}
                 fields={{ dealId: d.id }}
+                choices={
+                  paid
+                    ? {
+                        name: "fault",
+                        legend: "Whose side did it fall through on?",
+                        options: [
+                          { value: "none", label: `Nobody's (carrier, scam): ${c.buyerName} gets all ${formatMoney(paid.totalCents - paid.refundedCents)} back.` },
+                          {
+                            value: "buyer",
+                            label: `The buyer's: ${c.buyerName} gets ${formatMoney(Math.max(0, paid.totalCents - paid.refundedCents - paid.shippingCents - paid.protectionCents))} back. Yabe keeps shipping and the protection fee.`,
+                          },
+                          {
+                            value: "seller",
+                            label: `The seller's: ${c.buyerName} gets everything back and ${c.sellerName} owes a ${formatMoney(sellerFaultFee(d.priceCents))} cancellation fee.`,
+                          },
+                        ],
+                      }
+                    : undefined
+                }
                 text={{ name: "explanation", label: "Explanation (both sides see this)" }}
                 label="End the deal"
                 danger

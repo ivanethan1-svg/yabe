@@ -1,8 +1,18 @@
 import "server-only";
-import { and, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@/db";
-import { deal, dispute, listing, payment, shipment, user, type Address } from "@/db/schema";
+import {
+  deal,
+  dispute,
+  listing,
+  payment,
+  sellerCharge,
+  sellerChargeCollection,
+  shipment,
+  user,
+  type Address,
+} from "@/db/schema";
 import {
   autoCancelUnpaidDue,
   autoRefundDeadline,
@@ -25,7 +35,7 @@ import {
 } from "./deal-rules";
 import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
-import { buyerProtectionFee, buyerTotal, formatMoney, sellerPayout } from "./money";
+import { buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFaultFee, sellerPayout } from "./money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
   DISPUTE_WINDOW_DAYS,
@@ -36,7 +46,6 @@ import {
   PAY_WITHIN_HOURS,
   PAYOUT_FAILURES_BEFORE_ALERT,
   PICKUP_AUTO_CONFIRM_DAYS,
-  SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
   SHIPS_TO_COUNTRIES,
 } from "./rules";
@@ -48,8 +57,9 @@ import { getStripe } from "./stripe";
 // 1. Both sides confirm, then the buyer pays on a Stripe Checkout page.
 //    The charge lands in Yabe's Stripe balance: that's the hold.
 // 2. When the buyer OKs the item, or 3 days after delivery with no problem
-//    reported, Yabe transfers the price minus the 8% fee to the seller's
-//    Express account. Stripe pays it out to their bank.
+//    reported, Yabe transfers the price minus the seller fee (8%, $3 minimum),
+//    and minus any cancellation fees the seller owes, to the seller's Express
+//    account. Stripe pays it out to their bank.
 // 3. Problems freeze the money until Yabe staff decide.
 
 // ---------------------------------------------------------------------------
@@ -485,6 +495,7 @@ async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date(
 /**
  * Pays the seller. `refundedCents` is what the buyer got back in a partial
  * refund: the seller is then paid as if the price were that much lower.
+ * Cancellation fees the seller owes from earlier deals come out of it first.
  */
 async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCents = 0) {
   const [d] = await tx.select().from(deal).where(eq(deal.id, dealId));
@@ -501,37 +512,99 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
   const [seller] = await tx.select().from(user).where(eq(user.id, d.sellerId));
   if (!seller.stripeAccountId) throw new DealError("The seller hasn't set up payouts yet.");
 
-  const amount = sellerPayout(d.priceCents - refundedCents);
-  const transfer = await getStripe().transfers.create(
-    {
-      amount,
-      currency: "usd",
-      destination: seller.stripeAccountId,
-      transfer_group: d.id,
-      ...(p.chargeId ? { source_transaction: p.chargeId } : {}),
-      metadata: { deal_id: d.id },
-    },
-    { idempotencyKey: `payout-${p.id}` },
-  );
+  const earned = sellerPayout(d.priceCents - refundedCents);
+  const owedFees = await collectSellerCharges(tx, d.sellerId, d.id, earned);
+  const amount = earned - owedFees;
   const now = new Date();
+  let transferId: string | null = null;
+  if (amount > 0) {
+    const transfer = await getStripe().transfers.create(
+      {
+        amount,
+        currency: "usd",
+        destination: seller.stripeAccountId,
+        transfer_group: d.id,
+        ...(p.chargeId ? { source_transaction: p.chargeId } : {}),
+        metadata: { deal_id: d.id },
+      },
+      { idempotencyKey: `payout-${p.id}` },
+    );
+    transferId = transfer.id;
+  }
   await tx
     .update(payment)
-    .set({ transferId: transfer.id, payoutCents: amount, updatedAt: now })
+    .set({ transferId, payoutCents: amount, updatedAt: now })
     .where(eq(payment.id, p.id));
   await tx.update(deal).set({ stage: "completed", completedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "sold", updatedAt: now }).where(eq(listing.id, d.listingId));
-  await note(tx, d.id, `${why} ${formatMoney(amount)} was sent to ${seller.name}.`);
+  const feeNote = owedFees ? ` (${formatMoney(owedFees)} went to cancellation fees owed from earlier deals)` : "";
+  await note(tx, d.id, `${why} ${formatMoney(amount)} was sent to ${seller.name}${feeNote}.`);
+  const parts =
+    (refundedCents
+      ? `the ${formatMoney(d.priceCents)} price, less the ${formatMoney(refundedCents)} refunded to the buyer, minus the Yabe fee (${SELLER_FEE_LABEL})`
+      : `the ${formatMoney(d.priceCents)} price minus the Yabe fee (${SELLER_FEE_LABEL})`) +
+    (owedFees ? `, minus ${formatMoney(owedFees)} in cancellation fees you owed from earlier deals` : "");
   await emailDealParty(
     tx,
     d.id,
     "seller",
     `You've been paid ${formatMoney(amount)}`,
-    `${why} Yabe sent ${formatMoney(amount)} (` +
-      (refundedCents
-        ? `the ${formatMoney(d.priceCents)} price, less the ${formatMoney(refundedCents)} refunded to the buyer, minus the ${Math.round(SELLER_FEE_RATE * 100)}% fee`
-        : `the ${formatMoney(d.priceCents)} price minus the ${Math.round(SELLER_FEE_RATE * 100)}% fee`) +
-      ") to your payout account. Stripe usually moves it to your bank within a few business days.",
+    amount > 0
+      ? `${why} Yabe sent ${formatMoney(amount)} (${parts}) to your payout account. Stripe usually moves it to your bank within a few business days.`
+      : `${why} This sale's ${formatMoney(earned)} went to cancellation fees you owed from earlier deals, so nothing was sent this time.`,
   );
+}
+
+/**
+ * Takes what the seller owes in cancellation fees (oldest first) out of a
+ * payout of `upTo` cents. Returns the total taken.
+ */
+async function collectSellerCharges(tx: Tx, sellerId: string, payoutDealId: string, upTo: number) {
+  const open = await tx
+    .select()
+    .from(sellerCharge)
+    .where(and(eq(sellerCharge.sellerId, sellerId), isNull(sellerCharge.settledAt), isNull(sellerCharge.waivedAt)))
+    .orderBy(asc(sellerCharge.createdAt))
+    .for("update");
+  let taken = 0;
+  const now = new Date();
+  for (const c of open) {
+    const take = Math.min(c.amountCents - c.collectedCents, upTo - taken);
+    if (take <= 0) break;
+    taken += take;
+    const collected = c.collectedCents + take;
+    await tx.insert(sellerChargeCollection).values({ chargeId: c.id, payoutDealId, amountCents: take });
+    await tx
+      .update(sellerCharge)
+      .set({ collectedCents: collected, settledAt: collected >= c.amountCents ? now : null })
+      .where(eq(sellerCharge.id, c.id));
+  }
+  return taken;
+}
+
+/**
+ * The deal fell through because of the seller: they owe a cancellation fee
+ * (5% of the price, at most $25), taken out of their next payout.
+ * Returns the fee.
+ */
+async function chargeSellerAtFault(tx: Tx, d: typeof deal.$inferSelect, reason: string) {
+  const amount = sellerFaultFee(d.priceCents);
+  if (amount <= 0) return 0;
+  const [row] = await tx
+    .insert(sellerCharge)
+    .values({ sellerId: d.sellerId, dealId: d.id, amountCents: amount, reason })
+    .onConflictDoNothing()
+    .returning();
+  if (!row) return 0;
+  await note(tx, d.id, `${await nameOf(tx, d.sellerId)} owes a ${formatMoney(amount)} cancellation fee, taken out of their next payout.`);
+  return amount;
+}
+
+/** The seller's side of the cancellation-fee message, for emails. */
+function faultFeeLine(fee: number) {
+  return fee
+    ? `\n\nBecause the deal fell through on your side, a ${formatMoney(fee)} cancellation fee (5% of the price, at most $25) comes out of your next payout.`
+    : "";
 }
 
 /**
@@ -619,12 +692,13 @@ async function refundUnshipped(tx: Tx, d: typeof deal.$inferSelect, why: string,
     .where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "open", updatedAt: now }).where(eq(listing.id, d.listingId));
   await note(tx, d.id, `${why} ${formatMoney(p.totalCents)} was refunded and the listing is open again.`);
+  const fee = await chargeSellerAtFault(tx, d, "Didn't ship in time");
   await emailDealParty(
     tx,
     d.id,
     "seller",
     "The deal was cancelled",
-    `${why} The buyer got a full refund. Don't ship the item.`,
+    `${why} The buyer got a full refund. Don't ship the item.${faultFeeLine(fee)}`,
   );
   await emailDealParty(
     tx,
@@ -639,13 +713,16 @@ async function refundUnshipped(tx: Tx, d: typeof deal.$inferSelect, why: string,
  * How Yabe staff settle a reported problem:
  * - "seller":  the seller is paid as usual.
  * - "buyer":   everything the buyer paid is refunded; they keep the item (it never arrived, or isn't worth sending back).
+ *              `sellerAtFault` charges the seller the cancellation fee (leave it off for a carrier loss).
  * - "partial": `refundCents` goes back to the buyer, who keeps the item; the seller is paid on the lower price.
  * - "return":  the buyer gets a prepaid label to send it back; once it's delivered to the seller they're refunded.
- *              `returnPaidBy` "buyer" takes the label off their refund; "seller" means Yabe covers it.
+ *              `returnPaidBy` "buyer" means the buyer is at fault: Yabe keeps its fees and the shipping, and the
+ *              label comes off the refund. "seller" means the seller is at fault: the buyer gets everything back,
+ *              Yabe covers the label, and the seller is charged the cancellation fee.
  */
 export type DisputeDecision =
   | { kind: "seller" }
-  | { kind: "buyer" }
+  | { kind: "buyer"; sellerAtFault: boolean }
   | { kind: "partial"; refundCents: number }
   | { kind: "return"; returnPaidBy: "buyer" | "seller" };
 
@@ -689,13 +766,15 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
         `Yabe reviewed your problem report and refunded everything you paid, ${formatMoney(p.totalCents)}. ` +
           `It usually shows on your card within 5 to 10 business days.\n\n${explanation}`,
       );
+      const fee = decision.sellerAtFault ? await chargeSellerAtFault(tx, d, "Problem report settled for the buyer") : 0;
       await emailDealParty(
         tx,
         d.id,
         "seller",
         "Yabe refunded the buyer",
-        `Yabe reviewed ${buyer}'s problem report and refunded them, so this sale won't be paid out.\n\n${explanation}`,
+        `Yabe reviewed ${buyer}'s problem report and refunded them, so this sale won't be paid out.${faultFeeLine(fee)}\n\n${explanation}`,
       );
+      record = { sellerAtFault: decision.sellerAtFault };
     } else if (decision.kind === "partial") {
       const cents = decision.refundCents;
       if (!Number.isInteger(cents) || cents < 1_00 || cents >= d.priceCents) {
@@ -770,10 +849,16 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     isReturn: true,
   });
   await tx.update(deal).set({ stage: "returning", updatedAt: now }).where(eq(deal.id, d.id));
+  const [p] = await tx
+    .select()
+    .from(payment)
+    .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
   const who =
     paidBy === "buyer"
-      ? `The ${formatMoney(label.costCents)} return label comes off the refund.`
-      : "Yabe covers the return label.";
+      ? `The refund is the ${formatMoney(d.priceCents)} item price minus the ${formatMoney(label.costCents)} return label. ` +
+        `Yabe keeps the ${formatMoney((p?.shippingCents ?? 0) + (p?.protectionCents ?? 0))} paid for shipping and buyer protection.`
+      : "The refund is everything the buyer paid, and Yabe covers the return label.";
+  const fee = paidBy === "seller" ? await chargeSellerAtFault(tx, d, "Item sent back: seller at fault") : 0;
   await note(
     tx,
     d.id,
@@ -794,7 +879,7 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     d.id,
     "seller",
     "The item is coming back to you",
-    `Yabe reviewed the problem report and decided the item goes back to you at your saved address. The buyer is refunded once it arrives, so this sale won't be paid out.\n\n${explanation}`,
+    `Yabe reviewed the problem report and decided the item goes back to you at your saved address. The buyer is refunded once it arrives, so this sale won't be paid out.${faultFeeLine(fee)}\n\n${explanation}`,
   );
 }
 
@@ -818,8 +903,11 @@ export async function finishReturn(dealId: string) {
       .from(payment)
       .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
     if (!p) throw new Error(`Deal ${d.id} has no payment to refund.`);
-    const labelCost = settled?.returnPaidBy === "buyer" ? (label?.labelCostCents ?? 0) : 0;
-    const owed = Math.max(0, p.totalCents - p.refundedCents - labelCost);
+    const buyerAtFault = settled?.returnPaidBy === "buyer";
+    const labelCost = buyerAtFault ? (label?.labelCostCents ?? 0) : 0;
+    // Buyer at fault: Yabe keeps its fees and the shipping it already paid for.
+    const kept = buyerAtFault ? p.shippingCents + p.protectionCents : 0;
+    const owed = Math.max(0, p.totalCents - p.refundedCents - kept - labelCost);
     if (owed > 0) await refundBuyer(tx, d.id, "return-refund", owed, "return");
     const now = new Date();
     await tx.update(deal).set({ stage: "refunded", updatedAt: now }).where(eq(deal.id, d.id));
@@ -829,7 +917,9 @@ export async function finishReturn(dealId: string) {
       tx,
       d.id,
       `The return was delivered back to the seller. ${buyer} was refunded ${formatMoney(owed)}` +
-        (labelCost ? ` (${formatMoney(labelCost)} for the return label was taken off).` : "."),
+        (buyerAtFault
+          ? ` (Yabe kept ${formatMoney(kept)} for shipping and buyer protection, and ${formatMoney(labelCost)} for the return label was taken off).`
+          : "."),
     );
     await emailDealParty(
       tx,
@@ -837,7 +927,9 @@ export async function finishReturn(dealId: string) {
       "buyer",
       `You've been refunded ${formatMoney(owed)}`,
       `The seller has the item back, so Yabe refunded you ${formatMoney(owed)}` +
-        (labelCost ? `, which is what you paid minus the ${formatMoney(labelCost)} return label` : "") +
+        (buyerAtFault
+          ? `: the item price minus the ${formatMoney(labelCost)} return label. Shipping and the buyer protection fee aren't refunded when the return is on the buyer's side`
+          : ", everything you paid") +
         ". It usually shows on your card within 5 to 10 business days.",
     );
     await emailDealParty(tx, d.id, "seller", "The return was delivered", "Tracking shows the item was delivered back to you.");
@@ -848,12 +940,17 @@ export async function finishReturn(dealId: string) {
 // Staff tools
 // ---------------------------------------------------------------------------
 
+/** Who staff decided a deal fell through because of. */
+export type Fault = "none" | "buyer" | "seller";
+
 /**
  * Staff end a deal at any point before the seller is paid. Before payment it's
- * just cancelled; after payment the buyer gets everything back. The listing is
- * taken down (the buyer can post again).
+ * just cancelled. After payment the buyer gets everything back, unless the
+ * buyer is at fault: then Yabe keeps its fees and the shipping charge. A seller
+ * at fault is charged the cancellation fee. The listing is taken down (the
+ * buyer can post again).
  */
-export async function staffCancelDeal(dealId: string, staffId: string, explanation: string) {
+export async function staffCancelDeal(dealId: string, staffId: string, explanation: string, fault: Fault = "none") {
   await db.transaction(async (tx) => {
     const { d } = await lockDeal(tx, dealId, null);
     if (staffId === d.buyerId || staffId === d.sellerId) {
@@ -864,19 +961,36 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
     }
     const now = new Date();
     let refunded = 0;
-    if (d.stage !== "talking" && d.stage !== "confirmed") {
-      refunded = (await refundBuyer(tx, d.id, "staff-refund", undefined, "staff")).amount;
+    let kept = 0;
+    let fee = 0;
+    const paid = d.stage !== "talking" && d.stage !== "confirmed";
+    if (paid) {
+      const [p] = await tx
+        .select()
+        .from(payment)
+        .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
+      if (fault === "buyer" && p) {
+        kept = Math.min(p.shippingCents + p.protectionCents, p.totalCents - p.refundedCents);
+        const rest = p.totalCents - p.refundedCents - kept;
+        if (rest > 0) refunded = (await refundBuyer(tx, d.id, "staff-refund", rest, "staff")).amount;
+      } else {
+        refunded = (await refundBuyer(tx, d.id, "staff-refund", undefined, "staff")).amount;
+      }
+      if (fault === "seller") fee = await chargeSellerAtFault(tx, d, "Deal ended by staff: seller at fault");
     }
     await tx
       .update(deal)
-      .set({ stage: refunded ? "refunded" : "cancelled", cancelledById: staffId, cancelledAt: now, counterCents: null, updatedAt: now })
+      .set({ stage: paid ? "refunded" : "cancelled", cancelledById: staffId, cancelledAt: now, counterCents: null, updatedAt: now })
       .where(eq(deal.id, d.id));
     await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
     await tx
       .update(dispute)
-      .set({ status: "resolved", decision: "buyer", outcome: explanation, resolvedById: staffId, resolvedAt: now })
+      .set({ status: "resolved", decision: "buyer", outcome: explanation, resolvedById: staffId, resolvedAt: now, sellerAtFault: fault === "seller" })
       .where(and(eq(dispute.dealId, d.id), eq(dispute.status, "open")));
-    const what = refunded ? `The buyer was refunded ${formatMoney(refunded)}.` : "Nothing was charged.";
+    const what = !paid
+      ? "Nothing was charged."
+      : `The buyer was refunded ${formatMoney(refunded)}.` +
+        (kept ? ` Yabe kept ${formatMoney(kept)} for shipping and buyer protection, since the deal ended on the buyer's side.` : "");
     await note(tx, d.id, `Yabe staff ended this deal: ${explanation} ${what}`);
     for (const side of ["buyer", "seller"] as const) {
       await emailDealParty(
@@ -884,7 +998,8 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
         d.id,
         side,
         "Yabe ended this deal",
-        `Yabe staff ended this deal. ${what}${side === "seller" && refunded ? " Don't ship the item." : ""}\n\n${explanation}`,
+        `Yabe staff ended this deal. ${what}${side === "seller" && paid ? " Don't ship the item." : ""}` +
+          `${side === "seller" ? faultFeeLine(fee) : ""}\n\n${explanation}`,
       );
     }
   });

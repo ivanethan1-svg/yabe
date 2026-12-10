@@ -322,6 +322,8 @@ export const dispute = pgTable(
     refundCents: integer("refund_cents"),
     /** For a "return": who pays the return label, "buyer" (taken off the refund) or "seller" (Yabe covers it). */
     returnPaidBy: text("return_paid_by"),
+    /** For a "buyer" decision: whether the seller was at fault and charged the cancellation fee. */
+    sellerAtFault: boolean("seller_at_fault"),
     /** Staff's explanation, shown to both sides in the chat. */
     outcome: text("outcome"),
     resolvedById: text("resolved_by_id").references(() => user.id),
@@ -329,6 +331,54 @@ export const dispute = pgTable(
     resolvedAt: timestamp("resolved_at"),
   },
   (t) => [index("dispute_deal_idx").on(t.dealId)],
+);
+
+// ---------------------------------------------------------------------------
+// Cancellation fees a seller owes when a deal falls through by their fault
+// (didn't ship, item not as described). Taken out of their next payouts.
+// ---------------------------------------------------------------------------
+
+export const sellerCharge = pgTable(
+  "seller_charge",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerId: text("seller_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The deal that fell through. One charge per deal. */
+    dealId: uuid("deal_id")
+      .notNull()
+      .unique()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    amountCents: integer("amount_cents").notNull(),
+    /** Taken so far out of later payouts. The charge is settled when this equals amountCents. */
+    collectedCents: integer("collected_cents").notNull().default(0),
+    reason: text("reason").notNull(),
+    /** Staff can waive a charge; it then stops being collected. */
+    waivedAt: timestamp("waived_at"),
+    waivedById: text("waived_by_id").references(() => user.id),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    settledAt: timestamp("settled_at"),
+  },
+  (t) => [index("seller_charge_seller_idx").on(t.sellerId, t.settledAt)],
+);
+
+/** Each time part of a charge is taken out of a payout. */
+export const sellerChargeCollection = pgTable(
+  "seller_charge_collection",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chargeId: uuid("charge_id")
+      .notNull()
+      .references(() => sellerCharge.id, { onDelete: "cascade" }),
+    /** The deal whose payout it came out of. */
+    payoutDealId: uuid("payout_deal_id")
+      .notNull()
+      .references(() => deal.id, { onDelete: "cascade" }),
+    amountCents: integer("amount_cents").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("seller_charge_collection_deal_idx").on(t.payoutDealId)],
 );
 
 // ---------------------------------------------------------------------------

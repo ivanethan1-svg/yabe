@@ -32,7 +32,7 @@ import {
   type DealFacts,
 } from "@/lib/deal-rules";
 import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
-import { buyerProtectionFee, buyerTotal, formatMoney, sellerFee, sellerPayout } from "@/lib/money";
+import { buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
@@ -460,7 +460,7 @@ function Summary({ d }: { d: DealView }) {
     <>
       <div className="sum">
         <span>Agreed price</span><span>{formatMoney(d.priceCents)}</span>
-        <span>Yabe fee (8%)</span><span>−{formatMoney(sellerFee(d.priceCents))}</span>
+        <span>Yabe fee ({SELLER_FEE_LABEL})</span><span>−{formatMoney(sellerFee(d.priceCents))}</span>
         <span className="t">You get</span><span className="t">{formatMoney(sellerPayout(d.priceCents))}</span>
       </div>
       <p className="who" style={{ margin: 0 }}>

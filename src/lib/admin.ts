@@ -3,7 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNotNull, or, sql } from "drizzle-
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
-import { deal, dispute, listing, message, payment, session, shipment, user } from "@/db/schema";
+import { deal, dispute, listing, message, payment, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
@@ -211,7 +211,7 @@ export async function needsAttention() {
 export async function getMember(id: string) {
   const [u] = await db.select().from(user).where(eq(user.id, id));
   if (!u) return null;
-  const [listings, deals] = await Promise.all([
+  const [listings, deals, charges] = await Promise.all([
     db.select().from(listing).where(eq(listing.buyerId, id)).orderBy(desc(listing.createdAt)).limit(100),
     db
       .select({ id: deal.id, title: listing.title, stage: deal.stage, priceCents: deal.priceCents, buyerId: deal.buyerId })
@@ -220,8 +220,20 @@ export async function getMember(id: string) {
       .where(or(eq(deal.buyerId, id), eq(deal.sellerId, id)))
       .orderBy(desc(deal.updatedAt))
       .limit(100),
+    db.select().from(sellerCharge).where(eq(sellerCharge.sellerId, id)).orderBy(desc(sellerCharge.createdAt)).limit(100),
   ]);
-  return { user: u, listings, deals };
+  return { user: u, listings, deals, charges };
+}
+
+/** Staff cancel what's left of a seller's cancellation fee (e.g. the carrier was really at fault). */
+export async function waiveSellerCharge(staffId: string, chargeId: string) {
+  await db.transaction(async (tx) => {
+    const [c] = await tx.select().from(sellerCharge).where(eq(sellerCharge.id, chargeId)).for("update");
+    if (!c) throw new DealError("Charge not found.");
+    if (c.sellerId === staffId) throw new DealError("Another staff member has to waive your own fee.");
+    if (c.settledAt || c.waivedAt) throw new DealError("This fee is already settled or waived.");
+    await tx.update(sellerCharge).set({ waivedAt: new Date(), waivedById: staffId }).where(eq(sellerCharge.id, c.id));
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ export default async function PayoutsPage({ searchParams }: PageProps<"/payouts"
       <h1>Payouts</h1>
       <p className="sub">
         When you sell on Yabe, the buyer&apos;s money is held until they have the item. Then Yabe sends your share
-        (the price minus the 8% fee) to your bank through Stripe, our payments partner.
+        (the price minus the Yabe fee: 8%, at least $3) to your bank through Stripe, our payments partner.
       </p>
       <div className="panel" style={{ marginTop: 22 }}>
         {!stripeConfigured() ? (

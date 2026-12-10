@@ -40,6 +40,11 @@ describe("deal rules", () => {
     expect(canConfirm({ ...talking, priceCents: 500_00 }, "seller").ok).toBe(true);
   });
 
+  it("won't confirm a price under the $5 floor (old listings): counter first", () => {
+    expect(canConfirm({ ...talking, priceCents: 4_00 }, "buyer")).toMatchObject({ ok: false, reason: expect.stringContaining("$5") });
+    expect(canConfirm({ ...talking, priceCents: 5_00 }, "buyer").ok).toBe(true);
+  });
+
   it("blocks double confirms and confirms after the talking stage", () => {
     expect(canConfirm({ ...talking, buyerConfirmed: true }, "buyer").ok).toBe(false);
     expect(canConfirm({ ...talking, stage: "confirmed" }, "seller").ok).toBe(false);

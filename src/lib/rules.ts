@@ -39,8 +39,9 @@ export const BANNED_ITEMS = [
   "counterfeits",
 ] as const;
 
-/** Seller fee, taken from the payout: 8%. */
+/** Seller fee, taken from the payout: 8%, at least $3 (Ethan, Dec 10). */
 export const SELLER_FEE_RATE = 0.08;
+export const SELLER_FEE_MIN_CENTS = 3_00;
 /** Buyer protection fee, added at checkout: 3%. */
 export const BUYER_PROTECTION_RATE = 0.03;
 /** Over this price (in cents) the seller must send a photo and delivery needs a signature. */
@@ -89,8 +90,15 @@ export const MAX_OPEN_DEALS_PER_SELLER = 10;
 /** Failed payout attempts before staff are emailed. */
 export const PAYOUT_FAILURES_BEFORE_ALERT = 2;
 
-/** Listing prices and counter-offers are whole dollars between $1 and $10,000 (Ethan, Dec 2026). */
-export const MIN_PRICE_CENTS = 1_00;
+/**
+ * When the seller is at fault (didn't ship, item not as described), they pay this
+ * share of the price, capped, out of their next payout (Ethan, Dec 10).
+ */
+export const SELLER_FAULT_FEE_RATE = 0.05;
+export const SELLER_FAULT_FEE_MAX_CENTS = 25_00;
+
+/** Listing prices and counter-offers are whole dollars between $5 and $10,000 (Ethan, Dec 2026; $5 floor Dec 10). */
+export const MIN_PRICE_CENTS = 5_00;
 export const MAX_PRICE_CENTS = 10_000_00;
 
 export function isPickupOnly(category: string) {
