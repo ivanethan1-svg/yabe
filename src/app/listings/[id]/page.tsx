@@ -12,7 +12,7 @@ import { CategoryArt } from "@/components/category-art";
 import { ListingMeta, StatusTag } from "@/components/listing-card";
 import { activeDealForListing } from "@/lib/deals";
 import { getListing } from "@/lib/listings";
-import { formatMoney, sellerFee, sellerPayout } from "@/lib/money";
+import { formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { getCurrentUser } from "@/lib/session";
 
@@ -71,7 +71,7 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
               <p className="who" style={{ margin: 0 }}>
                 Accepting opens a chat with {l.buyerName} to swap photos and agree on details. Nothing is final until
                 you both confirm. If you sell at this price you get {formatMoney(sellerPayout(l.priceCents))} after
-                the {formatMoney(sellerFee(l.priceCents))} Yabe fee (8%).
+                the {formatMoney(sellerFee(l.priceCents))} Yabe fee ({SELLER_FEE_LABEL}).
               </p>
             </>
           ) : (

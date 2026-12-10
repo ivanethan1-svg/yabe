@@ -112,7 +112,7 @@ export function CounterForm({ dealId, label }: { dealId: string; label: string }
         Your price
         <div className="pin">
           <b>$</b>
-          <input name="price" type="number" min={1} step={1} required inputMode="numeric" autoFocus defaultValue={state.values?.price} />
+          <input name="price" type="number" min={5} step={1} required inputMode="numeric" autoFocus defaultValue={state.values?.price} />
         </div>
       </label>
       <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Send counter-offer"}</button>

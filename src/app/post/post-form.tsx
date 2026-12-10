@@ -33,7 +33,7 @@ export function PostForm() {
           Your price
           <div className="pin">
             <b>$</b>
-            <input name="price" type="number" min={1} step={1} required inputMode="numeric" placeholder="95" defaultValue={v.price} {...inv("price")} />
+            <input name="price" type="number" min={5} step={1} required inputMode="numeric" placeholder="95" defaultValue={v.price} {...inv("price")} />
           </div>
           {err("price")}
         </label>

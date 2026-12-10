@@ -53,6 +53,9 @@ export function canAccept(l: { status: string; buyerId: string }, sellerId: stri
 export function canConfirm(d: DealFacts, role: Role): Verdict {
   if (d.stage !== "talking") return no("This deal is past the confirm step.");
   if (d.counterCents !== null) return no("Answer the counter-offer first.");
+  if (d.priceCents < MIN_PRICE_CENTS) {
+    return no(`Prices start at ${formatMoney(MIN_PRICE_CENTS)} now. Agree on a new price with a counter-offer first.`);
+  }
   if (role === "buyer" ? d.buyerConfirmed : d.sellerConfirmed) return no("You already confirmed.");
   if (role === "seller" && isHighValue(d.priceCents) && !d.sellerSentPhoto) {
     return no("Over $500: send at least one photo of the item before you confirm.");
@@ -162,7 +165,7 @@ export function canCounter(d: DealFacts, role: Role, cents: number): Verdict {
   if (role !== "seller") return no("Only the seller can make a counter-offer.");
   if (d.stage !== "talking") return no("The price is locked once both sides confirm.");
   if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Use a whole-dollar price.");
-  if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no(`Counter between $1 and ${formatMoney(MAX_PRICE_CENTS)}.`);
+  if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no(`Counter between ${formatMoney(MIN_PRICE_CENTS)} and ${formatMoney(MAX_PRICE_CENTS)}.`);
   if (cents === d.priceCents) return no("That's already the price.");
   return ok;
 }

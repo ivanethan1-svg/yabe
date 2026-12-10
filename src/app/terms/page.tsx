@@ -8,9 +8,13 @@ import {
   DISPUTE_WINDOW_DAYS,
   HIGH_VALUE_CENTS,
   MAX_PRICE_CENTS,
+  MIN_PRICE_CENTS,
   PAY_WITHIN_HOURS,
   PICKUP_AUTO_CONFIRM_DAYS,
   PICKUP_ONLY_CATEGORIES,
+  SELLER_FAULT_FEE_MAX_CENTS,
+  SELLER_FAULT_FEE_RATE,
+  SELLER_FEE_MIN_CENTS,
   SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
   SIGNATURE_FEE_CENTS,
@@ -60,7 +64,7 @@ export default function TermsPage() {
       <ul>
         <li>
           A wanted listing is an offer to buy at the stated price, plus shipping and the buyer protection fee. Prices are
-          in whole US dollars, up to {formatMoney(MAX_PRICE_CENTS)} per item.
+          in whole US dollars, from {formatMoney(MIN_PRICE_CENTS)} up to {formatMoney(MAX_PRICE_CENTS)} per item.
         </li>
         <li>
           When a seller accepts, the listing is taken off the board while you talk. A seller may counter with a
@@ -84,7 +88,15 @@ export default function TermsPage() {
       <ul>
         <li>Posting a wanted listing and accepting one is free.</li>
         <li>
-          <b>Seller fee:</b> {pct(SELLER_FEE_RATE)} of the agreed item price, taken from the seller&apos;s payout.
+          <b>Seller fee:</b> {pct(SELLER_FEE_RATE)} of the agreed item price, at least{" "}
+          {formatMoney(SELLER_FEE_MIN_CENTS)}, taken from the seller&apos;s payout. Prices start at{" "}
+          {formatMoney(MIN_PRICE_CENTS)}.
+        </li>
+        <li>
+          <b>Cancellation fee:</b> if a deal falls through because of the seller (for example, the item wasn&apos;t
+          shipped in time or wasn&apos;t as described), the seller owes {pct(SELLER_FAULT_FEE_RATE)} of the item price,
+          at most {formatMoney(SELLER_FAULT_FEE_MAX_CENTS)}. Yabe takes it out of the seller&apos;s next payouts. Yabe
+          may waive it, for example when a carrier lost the package.
         </li>
         <li>
           <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price, paid by the buyer at
@@ -155,11 +167,13 @@ export default function TermsPage() {
         <li>
           If a return is needed, Yabe provides a prepaid return label and the refund is made once tracking shows the
           seller has the item back. Whoever is at fault pays the return shipping: if it&apos;s the buyer, the label cost
-          comes off their refund.
+          comes off their refund. If it&apos;s the seller, Yabe pays the label and the seller owes the cancellation fee.
         </li>
         <li>
           A refund returns what the buyer paid for the deal (item, shipping and buyer protection fee) to the original
-          card.
+          card, except when the deal fell through because of the buyer (for example, a return for a change of mind
+          that Yabe decided was on the buyer&apos;s side). Then Yabe keeps the shipping and buyer protection fee, and
+          the buyer gets the item price back, minus the return label if there was one.
         </li>
         <li>Problems reported after the {DISPUTE_WINDOW_DAYS}-day window, or after the buyer confirmed the item, are not covered.</li>
       </ul>
