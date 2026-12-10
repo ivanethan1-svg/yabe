@@ -1,0 +1,85 @@
+import "server-only";
+import { and, count, gte, isNull, lt } from "drizzle-orm";
+import { db } from "@/db";
+import { emailOutbox, stripeEvent } from "@/db/schema";
+import { emailConfigured } from "@/lib/email";
+import { stripeIsLive } from "@/lib/mode";
+import { lastSync } from "@/lib/stripe-sync";
+import { testToolsOn } from "@/lib/test-tools";
+
+export type Check = { label: string; ok: boolean; detail: string };
+
+const HOUR = 60 * 60 * 1000;
+
+/**
+ * The Staff page's "System check": the things that fail quietly. Each line is either fine or says
+ * what to do. Nothing here calls Stripe or Shippo, so the page stays fast and can't break on them.
+ */
+export async function systemCheck(now = new Date()): Promise<Check[]> {
+  const checks: Check[] = [];
+
+  // The daily job writes a books-check row each run, so its newest row is the job's heartbeat.
+  const sync = await lastSync();
+  const ranAt = sync?.finishedAt ?? sync?.startedAt ?? null;
+  if (!ranAt) {
+    checks.push({ label: "Daily job", ok: false, detail: "Hasn't run yet. Vercel runs it once a day around 8-9 AM Central." });
+  } else {
+    const hours = Math.floor((now.getTime() - ranAt.getTime()) / HOUR);
+    const late = hours > 26;
+    checks.push({
+      label: "Daily job",
+      ok: !late && !sync?.error,
+      detail: late
+        ? `Last ran ${hours} hours ago. It should run every day: check Vercel > Settings > Cron Jobs.`
+        : sync?.error
+          ? `Ran ${hours} hours ago, but the books check failed: ${sync.error.slice(0, 200)}`
+          : `Ran ${hours} hours ago.`,
+    });
+  }
+
+  const [stuckEmails] = await db
+    .select({ n: count() })
+    .from(emailOutbox)
+    .where(and(isNull(emailOutbox.sentAt), gte(emailOutbox.attempts, 5)));
+  checks.push({
+    label: "Emails",
+    ok: emailConfigured() && stuckEmails.n === 0,
+    detail: !emailConfigured()
+      ? "Off: RESEND_API_KEY or EMAIL_FROM is missing, so nobody gets emails."
+      : stuckEmails.n > 0
+        ? `${stuckEmails.n} email(s) gave up after 5 tries. Check Resend's dashboard (domain still verified? key still valid?).`
+        : "Sending.",
+  });
+
+  const [failedEvents] = await db
+    .select({ n: count() })
+    .from(stripeEvent)
+    .where(and(isNull(stripeEvent.processedAt), lt(stripeEvent.receivedAt, new Date(now.getTime() - HOUR))));
+  checks.push({
+    label: "Stripe messages",
+    ok: failedEvents.n === 0,
+    detail:
+      failedEvents.n > 0
+        ? `${failedEvents.n} message(s) from Stripe failed for over an hour. Stripe keeps retrying for 3 days; the daily books check catches any money they miss.`
+        : "All handled.",
+  });
+
+  const live = stripeIsLive();
+  const shippoKey = process.env.SHIPPO_API_KEY ?? "";
+  const shippoTest = shippoKey.startsWith("shippo_test_");
+  checks.push({
+    label: "Mode",
+    ok: !live || (!testToolsOn() && (!shippoKey || !shippoTest)),
+    detail: [
+      `Stripe ${live ? "LIVE (real money)" : "test"}`,
+      `Shippo ${!shippoKey ? "off (sellers type tracking)" : shippoTest ? "test" : "live"}`,
+      `test buttons ${testToolsOn() ? "on" : "off"}`,
+      `site password ${process.env.SITE_PASSWORD ? "on" : "off"}`,
+      live && shippoTest ? "PROBLEM: live Stripe needs a live Shippo key" : "",
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  });
+
+  return checks;
+}

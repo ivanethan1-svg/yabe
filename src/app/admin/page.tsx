@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { listDisputes, needsAttention, requireAdmin, type DisputeRow } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
+import { systemCheck } from "@/lib/health";
 import { formatMoney } from "@/lib/money";
 
 export const metadata = { title: "Staff" };
@@ -9,7 +10,7 @@ const when = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "
 
 export default async function AdminPage() {
   await requireAdmin("/admin");
-  const [{ open, resolved }, attention] = await Promise.all([listDisputes(), needsAttention()]);
+  const [{ open, resolved }, attention, checks] = await Promise.all([listDisputes(), needsAttention(), systemCheck()]);
   return (
     <>
       <div className="head">
@@ -27,6 +28,19 @@ export default async function AdminPage() {
         <input name="q" placeholder="Member name or email, deal or listing id, or item title" aria-label="Search" style={{ flex: 1 }} />
         <button className="btn">Search</button>
       </form>
+      <h2 style={{ marginBottom: 12 }}>System check</h2>
+      <div className="list" style={{ marginBottom: 32 }}>
+        {checks.map((c) => (
+          <div key={c.label} className="row" style={{ gridTemplateColumns: "1fr" }}>
+            <div>
+              <h3>
+                {c.ok ? "✅" : "⚠️"} {c.label}
+              </h3>
+              <div className="who">{c.detail}</div>
+            </div>
+          </div>
+        ))}
+      </div>
       <h2 style={{ marginBottom: 12 }}>Needs a person ({attention.length})</h2>
       {attention.length === 0 ? (
         <div className="empty">No chargebacks, lost packages or failing payouts.</div>
