@@ -252,8 +252,23 @@ describe("paying the seller", () => {
   it("furniture: seller hands it over in person instead of shipping", async () => {
     const { dealId } = await paidDeal("Furniture");
     await expect(payments.markShipped(dealId, "jordan", "USPS", "9400111899223")).rejects.toThrow(/pickup/);
+    await expect(payments.confirmPickup(dealId, "maya")).rejects.toThrow(/hasn't marked/);
     await payments.markHandedOver(dealId, "jordan");
+    // The seller alone can't start the payout clock: the buyer has to confirm.
+    expect(await stage(dealId)).toBe("shipped");
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 10 * 86_400_000))).toEqual({ released: 0, failed: [] });
+    await expect(payments.markDelivered(dealId)).rejects.toThrow(/buyer confirms/);
+    await expect(payments.confirmPickup(dealId, "jordan")).rejects.toThrow(/Only the buyer/);
+    await payments.confirmPickup(dealId, "maya");
     expect(await stage(dealId)).toBe("delivered");
+    expect(await payments.releaseDuePayouts(new Date(Date.now() + 4 * 86_400_000))).toEqual({ released: 1, failed: [] });
+  });
+
+  it("furniture: the buyer can report a problem instead of confirming the pickup", async () => {
+    const { dealId } = await paidDeal("Furniture");
+    await payments.markHandedOver(dealId, "jordan");
+    await payments.reportProblem(dealId, "maya", "The seller never showed up for the pickup.");
+    expect(await stage(dealId)).toBe("disputed");
   });
 });
 

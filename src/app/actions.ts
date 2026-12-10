@@ -10,6 +10,7 @@ import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
   buyYabeLabel,
   cancelUnshipped,
+  confirmPickup,
   confirmReceipt,
   markDelivered,
   markHandedOver,
@@ -262,6 +263,10 @@ export async function buyLabelAction(_prev: FormState, form: FormData): Promise<
 
 export async function handOverAction(_prev: FormState, form: FormData) {
   return dealStep(form, markHandedOver);
+}
+
+export async function confirmPickupAction(_prev: FormState, form: FormData) {
+  return dealStep(form, confirmPickup);
 }
 
 export async function confirmReceiptAction(_prev: FormState, form: FormData) {

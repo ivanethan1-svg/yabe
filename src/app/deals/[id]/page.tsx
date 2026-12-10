@@ -7,6 +7,7 @@ import {
   declineCounterAction,
   cancelUnshippedAction,
   confirmAction,
+  confirmPickupAction,
   confirmReceiptAction,
   handOverAction,
   payAction,
@@ -266,7 +267,11 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
     case "delivered": {
       const inTransit = d.stage === "shipped";
       const until = d.deliveredAt ? shortDate(disputeDeadline(d.deliveredAt)) : null;
-      const status = inTransit ? `In transit · ${d.carrier} ${d.trackingNumber}` : `Delivered${until ? ` · problem window ends ${until}` : ""}`;
+      const status = inTransit
+        ? pickup
+          ? `Handed over · waiting for ${d.buyerName} to confirm the pickup`
+          : `In transit · ${d.carrier} ${d.trackingNumber}`
+        : `${pickup ? "Picked up" : "Delivered"}${until ? ` · problem window ends ${until}` : ""}`;
       if (d.role === "seller") {
         return stack(
           <>
@@ -277,7 +282,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
               </a>
             )}
             <small className="who">
-              You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : "3 days after delivery"} if no problem is reported.
+              You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : pickup ? "3 days after they confirm the pickup" : "3 days after delivery"} if no problem is reported.
             </small>
             <TestTools d={d} />
           </>,
@@ -285,7 +290,21 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       }
       return stack(
         <>
-          {inTransit && (
+          {inTransit && pickup && (
+            <>
+              <p className="note">
+                <b>{otherName} says they handed it over.</b> Confirm once you have it. You then have 3 days to report a problem.
+              </p>
+              <ActionButton
+                action={confirmPickupAction}
+                fields={fields}
+                className="btn wide"
+                label="I picked it up"
+                confirmText="Confirm you have the item? This starts the 3-day window to report a problem."
+              />
+            </>
+          )}
+          {inTransit && !pickup && (
             <p className="note">
               On its way: {d.carrier} tracking{" "}
               {x.trackingUrl ? <a href={x.trackingUrl} target="_blank" rel="noreferrer">{d.trackingNumber}</a> : d.trackingNumber}.
@@ -294,7 +313,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           <ActionButton
             action={confirmReceiptAction}
             fields={fields}
-            className="btn wide"
+            className={inTransit && pickup ? "btn ghost wide" : "btn wide"}
             label={`It's as described, pay ${otherName}`}
             confirmText={`Release ${formatMoney(d.priceCents)} to ${otherName}? Only do this once you have the item and it's as described.`}
           />
@@ -326,7 +345,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
 function TestTools({ d }: { d: DealView }) {
   if (!testTools()) return null;
   const fields = { dealId: d.id };
-  return d.stage === "shipped" ? (
+  return d.stage === "shipped" && !isPickupOnly(d.category) ? (
     <ActionButton action={testDeliverAction} fields={fields} className="btn ghost wide" label="Test mode: carrier marks delivered" />
   ) : d.stage === "delivered" ? (
     <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label="Test mode: skip ahead 3 days" />

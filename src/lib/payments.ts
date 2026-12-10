@@ -7,6 +7,7 @@ import {
   autoReleaseDue,
   canCancelUnshipped,
   canHandOver,
+  canConfirmPickup,
   canMarkDelivered,
   canMarkShipped,
   canPay,
@@ -341,7 +342,23 @@ export async function markHandedOver(dealId: string, sellerId: string) {
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
     check(canHandOver(facts, role));
-    await setDelivered(tx, d.id, `${await nameOf(tx, sellerId)} handed it over in person.`);
+    const now = new Date();
+    await tx.update(deal).set({ stage: "shipped", shippedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
+    await note(
+      tx,
+      d.id,
+      `${await nameOf(tx, sellerId)} says they handed it over in person. ${await nameOf(tx, d.buyerId)}, confirm you picked it up ` +
+        "(or report a problem if you didn't get it).",
+    );
+  });
+}
+
+/** Local pickup: the buyer confirms they have the item, which starts the 3-day problem window. */
+export async function confirmPickup(dealId: string, buyerId: string) {
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
+    check(canConfirmPickup(facts, role));
+    await setDelivered(tx, d.id, `${await nameOf(tx, buyerId)} confirmed they picked it up.`);
   });
 }
 

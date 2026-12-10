@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CategoryArt } from "@/components/category-art";
-import { STAGE_LABEL } from "@/lib/deal-rules";
+import { stageLabel } from "@/lib/deal-rules";
 import { listDealsForUser } from "@/lib/deals";
 import { formatMoney } from "@/lib/money";
 import { requireUser } from "@/lib/session";
@@ -31,7 +31,7 @@ export default async function DealsPage() {
               <div>
                 <h3>{d.title}</h3>
                 <div className="who">
-                  {d.role === "seller" ? `Selling to ${d.buyerName}` : `Buying from ${d.sellerName}`} · {STAGE_LABEL[d.stage]}
+                  {d.role === "seller" ? `Selling to ${d.buyerName}` : `Buying from ${d.sellerName}`} · {stageLabel(d.stage, d.category)}
                 </div>
               </div>
               <strong>{formatMoney(d.priceCents)}</strong>
