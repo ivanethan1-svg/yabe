@@ -241,10 +241,13 @@ describe("shipping", () => {
 
   it("buys a Yabe label to the address from checkout, then tracking marks it delivered", async () => {
     const { dealId } = await paidDeal();
-    const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201" };
+    const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201", phone: "3125550100" };
     await payments.buyYabeLabel(dealId, "jordan", from);
-    const opts = buyLabel.mock.calls[0][0] as { to: { zip: string }; signature: boolean };
+    const opts = buyLabel.mock.calls[0][0] as { from: { email: string; phone: string }; to: { zip: string }; signature: boolean };
     expect(opts.to.zip).toBe("60610");
+    // USPS refuses labels without the sender's email and phone.
+    expect(opts.from.phone).toBe("3125550100");
+    expect(opts.from.email).toMatch(/@/);
     expect(opts.signature).toBe(false);
     const d = await getDealForUser(dealId, "jordan");
     expect(d).toMatchObject({ stage: "shipped", carrier: "USPS", trackingNumber: "9400100000000000000001" });

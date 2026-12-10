@@ -18,6 +18,8 @@ export type Address = {
   city: string;
   state: string;
   zip: string;
+  /** Sender's phone. USPS won't issue a label without one. */
+  phone?: string;
 };
 
 // ---------------------------------------------------------------------------

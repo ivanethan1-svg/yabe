@@ -31,7 +31,7 @@ const CARRIER_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(SHIPPO_CARRIER).map(([name, token]) => [token, name]),
 );
 
-const toShippo = (a: Address) => ({
+const toShippo = (a: Address & { email?: string }) => ({
   name: a.name,
   street1: a.street1,
   street2: a.street2 ?? "",
@@ -39,6 +39,8 @@ const toShippo = (a: Address) => ({
   state: a.state,
   zip: a.zip,
   country: "US",
+  ...(a.phone ? { phone: a.phone } : {}),
+  ...(a.email ? { email: a.email } : {}),
 });
 
 type Rate = { object_id: string; amount: string; provider: string; servicelevel: { name: string } };
@@ -63,7 +65,8 @@ export type Label = {
 
 /** Gets rates for the parcel and buys the cheapest label. */
 export async function buyLabel(opts: {
-  from: Address;
+  /** USPS requires the sender's email and phone. */
+  from: Address & { email: string };
   to: Address;
   parcel: { lb: number; inches: [number, number, number] };
   signature: boolean;
@@ -81,25 +84,36 @@ export async function buyLabel(opts: {
       async: false,
     },
   });
-  const rate = [...shipment.rates].sort((a, b) => Number(a.amount) - Number(b.amount))[0];
-  if (!rate) {
+  // Cheapest first. A carrier can still refuse at purchase (for example a carrier
+  // account that isn't activated), so fall back to the next few rates.
+  const rates = [...shipment.rates].sort((a, b) => Number(a.amount) - Number(b.amount)).slice(0, 3);
+  if (rates.length === 0) {
     const why = shipment.messages?.map((m) => m.text).join(" ") || "No carrier could ship between these addresses.";
     throw new LabelError(why);
   }
-  const tx = await call<Transaction>("/transactions/", {
-    method: "POST",
-    body: { rate: rate.object_id, label_file_type: "PDF_4x6", async: false, metadata: `deal ${opts.dealId}` },
-  });
-  if (tx.status !== "SUCCESS" || !tx.label_url || !tx.tracking_number) {
-    throw new LabelError(tx.messages?.map((m) => m.text).join(" ") || "The carrier didn't issue a label.");
+  let rate: Rate | undefined;
+  let tx: Transaction | undefined;
+  const refusals: string[] = [];
+  for (const r of rates) {
+    const t = await call<Transaction>("/transactions/", {
+      method: "POST",
+      body: { rate: r.object_id, label_file_type: "PDF_4x6", async: false, metadata: `deal ${opts.dealId}` },
+    });
+    if (t.status === "SUCCESS" && t.label_url && t.tracking_number) {
+      rate = r;
+      tx = t;
+      break;
+    }
+    refusals.push(t.messages?.map((m) => m.text).join(" ") || `${r.provider} didn't issue a label.`);
   }
+  if (!rate || !tx) throw new LabelError(refusals[refusals.length - 1]);
   return {
     transactionId: tx.object_id,
     carrier: CARRIER_NAME[rate.provider.toLowerCase()] ?? rate.provider,
     service: rate.servicelevel.name,
-    trackingNumber: tx.tracking_number,
+    trackingNumber: tx.tracking_number!,
     trackingUrl: tx.tracking_url_provider ?? null,
-    labelUrl: tx.label_url,
+    labelUrl: tx.label_url!,
     costCents: Math.round(Number(rate.amount) * 100),
   };
 }

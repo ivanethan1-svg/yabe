@@ -56,7 +56,7 @@ export function ProblemForm({ dealId }: { dealId: string }) {
   );
 }
 
-type Addr = { name: string; street1: string; street2?: string; city: string; state: string; zip: string };
+type Addr = { name: string; street1: string; street2?: string; city: string; state: string; zip: string; phone?: string };
 
 /** Seller buys Yabe's prepaid label: confirm the return address, then print. */
 export function LabelForm({ dealId, saved, signature }: { dealId: string; saved: Addr | null; signature: boolean }) {
@@ -83,6 +83,7 @@ export function LabelForm({ dealId, saved, signature }: { dealId: string; saved:
         <label>State<input name="state" required maxLength={2} autoComplete="address-level1" defaultValue={v.state} /></label>
         <label>ZIP<input name="zip" required maxLength={5} inputMode="numeric" autoComplete="postal-code" defaultValue={v.zip} /></label>
       </div>
+      <label>Phone (the carrier requires it)<input name="phone" required type="tel" autoComplete="tel" defaultValue={v.phone} /></label>
       <button className="btn wide" disabled={pending}>{pending ? "Buying the label…" : "Get prepaid label"}</button>
       <small className="who">
         Free for you: the buyer already paid shipping.{signature ? " A signature will be required on delivery." : ""}

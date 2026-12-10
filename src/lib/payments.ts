@@ -272,7 +272,8 @@ export async function buyYabeLabel(dealId: string, sellerId: string, from: Addre
     const signature = isHighValue(d.priceCents);
     let label;
     try {
-      label = await buyLabel({ from, to: d.shipTo, parcel, signature, dealId: d.id });
+      const [me] = await tx.select({ email: user.email }).from(user).where(eq(user.id, sellerId));
+      label = await buyLabel({ from: { ...from, email: me.email }, to: d.shipTo, parcel, signature, dealId: d.id });
     } catch (e) {
       if (e instanceof LabelError) throw new DealError(`Couldn't buy the label: ${e.message}`);
       throw e;

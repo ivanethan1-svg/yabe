@@ -233,6 +233,10 @@ const addressInput = z.object({
   city: z.string().trim().min(2, "Enter the city.").max(60),
   state: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, "Use the 2-letter state, like IL."),
   zip: z.string().trim().regex(/^\d{5}$/, "Enter a 5-digit ZIP code."),
+  phone: z
+    .string()
+    .transform((v) => v.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, ""))
+    .pipe(z.string().regex(/^\d{10}$/, "Enter a 10-digit phone number. The carrier needs it for the label.")),
 });
 
 export async function buyLabelAction(_prev: FormState, form: FormData): Promise<FormState> {

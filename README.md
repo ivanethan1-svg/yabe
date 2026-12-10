@@ -13,7 +13,7 @@ Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
 | 1. Accounts and wanted listings | Done |
 | 2. Chat, photos and seller counter-offers | Done |
 | 3. Stripe test-mode payments and holds | Done, tested against real Stripe test mode (payment, refund, seller sign-up, payout) |
-| 4. Shipping labels and tracking | Done, tested against stand-ins only (needs a Shippo test key) |
+| 4. Shipping labels and tracking | Done, tested against Shippo test mode (webhook not yet registered: needs the live site) |
 
 Not built yet: an admin page for disputes, emails, terms and privacy pages.
 
@@ -79,8 +79,12 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
 - When a seller accepts, they enter the ZIP they ship from. Yabe's quote (`src/lib/shipping-quote.ts`: a base price
   per category, plus 25% per region crossed) is fixed on the deal and the buyer pays it at checkout.
 - Stripe Checkout collects the buyer's street address.
-- The seller confirms their return address and clicks "Get prepaid label". Yabe buys the cheapest label through
-  Shippo, with signature confirmation over $500. The seller can still choose to ship with their own label.
+- The seller confirms their return address and phone (USPS requires the sender's phone and email; Yabe sends the
+  seller's account email) and clicks "Get prepaid label". Yabe buys the cheapest label through Shippo, with
+  signature confirmation over $500. If a carrier refuses at purchase (for example UPS before it is activated in
+  Shippo), Yabe tries the next cheapest rate. The seller can still choose to ship with their own label.
+- In Shippo test mode, real carrier tracking numbers can't be looked up. To try tracking, use carrier `shippo` with
+  Shippo's test numbers (`SHIPPO_TRANSIT`, `SHIPPO_DELIVERED`, ...).
 - Shippo's `track_updated` webhook marks delivery, which starts the 3-day problem window. Yabe re-reads the status
   from Shippo rather than trusting the webhook body.
 - To turn it on, put a `shippo_test_` key in `SHIPPO_API_KEY` and register
