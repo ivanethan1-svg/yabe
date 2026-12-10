@@ -33,20 +33,25 @@ import { getStripe } from "./stripe";
 // Seller payouts setup
 // ---------------------------------------------------------------------------
 
-/** Creates the seller's Stripe Express account if needed and returns Stripe's onboarding link. */
+/**
+ * Creates the seller's connected account if needed (Stripe Accounts v2, a
+ * "recipient" that can receive transfers, with the Express dashboard) and
+ * returns Stripe's onboarding link.
+ */
 export async function payoutSetupLink(userId: string, origin: string) {
   const stripe = getStripe();
   const [u] = await db.select().from(user).where(eq(user.id, userId));
   if (!u) throw new DealError("Account not found.");
   let accountId = u.stripeAccountId;
   if (!accountId) {
-    const account = await stripe.accounts.create(
+    const account = await stripe.v2.core.accounts.create(
       {
-        type: "express",
-        country: "US",
-        email: u.email,
-        capabilities: { transfers: { requested: true } },
-        business_profile: { product_description: "Selling items to buyers on Yabe" },
+        contact_email: u.email,
+        display_name: u.name,
+        identity: { country: "us" },
+        dashboard: "express",
+        defaults: { responsibilities: { fees_collector: "application", losses_collector: "application" } },
+        configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
         metadata: { yabe_user_id: u.id },
       },
       { idempotencyKey: `account-${u.id}` },
@@ -54,34 +59,38 @@ export async function payoutSetupLink(userId: string, origin: string) {
     accountId = account.id;
     await db.update(user).set({ stripeAccountId: accountId, updatedAt: new Date() }).where(eq(user.id, u.id));
   }
-  const link = await stripe.accountLinks.create({
+  const link = await stripe.v2.core.accountLinks.create({
     account: accountId,
-    type: "account_onboarding",
-    refresh_url: `${origin}/payouts?retry=1`,
-    return_url: `${origin}/payouts?back=1`,
+    use_case: {
+      type: "account_onboarding",
+      account_onboarding: {
+        refresh_url: `${origin}/payouts?retry=1`,
+        return_url: `${origin}/payouts?back=1`,
+      },
+    },
   });
   return link.url;
 }
 
-function accountReady(a: Stripe.Account) {
-  return Boolean(a.payouts_enabled && a.capabilities?.transfers === "active");
+/** Whether Stripe lets Yabe send transfers to this account yet. */
+export async function accountCanReceive(accountId: string) {
+  const a = await getStripe().v2.core.accounts.retrieve(accountId, { include: ["configuration.recipient"] });
+  return a.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status === "active";
 }
 
 /** Re-reads the seller's account from Stripe. Returns whether payouts are ready. */
 export async function refreshPayoutStatus(userId: string) {
   const [u] = await db.select().from(user).where(eq(user.id, userId));
   if (!u?.stripeAccountId) return false;
-  const ready = accountReady(await getStripe().accounts.retrieve(u.stripeAccountId));
+  const ready = await accountCanReceive(u.stripeAccountId);
   await db.update(user).set({ payoutsEnabled: ready, updatedAt: new Date() }).where(eq(user.id, u.id));
   return ready;
 }
 
-/** Webhook: account.updated */
-export async function onAccountUpdated(a: Stripe.Account) {
-  await db
-    .update(user)
-    .set({ payoutsEnabled: accountReady(a), updatedAt: new Date() })
-    .where(eq(user.stripeAccountId, a.id));
+/** Webhook: account.updated (Stripe still sends this v1 event for v2 accounts). Re-checks via the API. */
+export async function onAccountUpdated(accountId: string) {
+  const [u] = await db.select({ id: user.id }).from(user).where(eq(user.stripeAccountId, accountId));
+  if (u) await refreshPayoutStatus(u.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -102,6 +111,8 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
     });
     const session = await getStripe().checkout.sessions.create({
       mode: "payment",
+      // Cards only: they settle right away, so Yabe can hold and release the money reliably.
+      allowed_payment_method_types: ["card"],
       line_items: [
         line(l.title, d.priceCents),
         ...(d.shippingCents > 0 ? [line("Shipping", d.shippingCents)] : []),
@@ -177,6 +188,19 @@ export async function onCheckoutCompleted(sessionId: string) {
         `The seller has ${SHIP_WITHIN_BUSINESS_DAYS} business days to ship or hand it over.`,
     );
   });
+}
+
+/**
+ * The buyer just came back from Checkout. Check their open sessions with Stripe
+ * now instead of waiting for the webhook, so the page shows "paid" right away.
+ * Safe to repeat: onCheckoutCompleted re-reads each session from Stripe.
+ */
+export async function reconcileCheckouts(dealId: string) {
+  const pending = await db
+    .select({ sessionId: payment.checkoutSessionId })
+    .from(payment)
+    .where(and(eq(payment.dealId, dealId), eq(payment.status, "pending")));
+  for (const p of pending) await onCheckoutCompleted(p.sessionId);
 }
 
 /** Webhook: checkout.session.expired */

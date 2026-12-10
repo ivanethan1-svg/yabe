@@ -12,11 +12,18 @@ const record = (method: string, result: (...a: unknown[]) => unknown) =>
     return result(...args);
   });
 const fakeStripe = {
-  accounts: {
-    create: record("accounts.create", () => ({ id: "acct_new" })),
-    retrieve: record("accounts.retrieve", () => ({ id: "acct_new", payouts_enabled: true, capabilities: { transfers: "active" } })),
+  v2: {
+    core: {
+      accounts: {
+        create: record("accounts.create", () => ({ id: "acct_new" })),
+        retrieve: record("accounts.retrieve", () => ({
+          id: "acct_new",
+          configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { status: "active" } } } } },
+        })),
+      },
+      accountLinks: { create: record("accountLinks.create", () => ({ url: "https://connect.stripe.test/onboard" })) },
+    },
   },
-  accountLinks: { create: record("accountLinks.create", () => ({ url: "https://connect.stripe.test/onboard" })) },
   checkout: {
     sessions: {
       create: record("sessions.create", () => ({ id: `cs_${++sessionCount}`, url: `https://checkout.stripe.test/${sessionCount}` })),
@@ -103,7 +110,10 @@ beforeEach(async () => {
 describe("seller payouts setup", () => {
   it("creates an Express account once and returns Stripe's onboarding link", async () => {
     expect(await payments.payoutSetupLink("maya", "https://yabe.test")).toBe("https://connect.stripe.test/onboard");
-    expect(called("accounts.create")[0].args[0]).toMatchObject({ type: "express", country: "US" });
+    expect(called("accounts.create")[0].args[0]).toMatchObject({
+      dashboard: "express",
+      configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
+    });
     await payments.payoutSetupLink("maya", "https://yabe.test");
     expect(called("accounts.create")).toHaveLength(1);
     expect(await payments.refreshPayoutStatus("maya")).toBe(true);

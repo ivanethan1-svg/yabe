@@ -35,7 +35,9 @@ npm run dev                   # open http://localhost:3000
 
 ## Payments (Stripe test mode)
 
-Yabe uses Stripe Connect with Express accounts and "separate charges and transfers":
+Yabe uses Stripe Connect (Accounts v2 "recipient" accounts with the Express dashboard) and "separate charges and
+transfers". Before sellers can sign up for payouts, finish the Connect platform profile in the Stripe dashboard
+(Settings > Connect > Platform profile).
 
 1. Sellers set up payouts once on the Payouts page (Stripe-hosted onboarding).
 2. When both sides confirm, the buyer pays on Stripe Checkout. The money sits in Yabe's Stripe balance.

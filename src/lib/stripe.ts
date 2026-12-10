@@ -10,7 +10,8 @@ export function getStripe(): Stripe {
   if (key.startsWith("sk_live_") && process.env.YABE_ALLOW_LIVE_PAYMENTS !== "true") {
     throw new Error("Refusing to use a live Stripe key. Yabe is in test mode.");
   }
-  client ??= new Stripe(key);
+  // The fetch-based client works everywhere Next.js runs, and honours proxy settings in development.
+  client ??= new Stripe(key, { httpClient: Stripe.createFetchHttpClient() });
   return client;
 }
 

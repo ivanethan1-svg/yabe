@@ -26,7 +26,7 @@ export async function POST(req: Request) {
       await onCheckoutExpired(event.data.object.id);
       break;
     case "account.updated":
-      await onAccountUpdated(event.data.object);
+      await onAccountUpdated(event.data.object.id);
       break;
   }
   return Response.json({ received: true });

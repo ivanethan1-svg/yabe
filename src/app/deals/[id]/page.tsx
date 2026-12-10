@@ -33,6 +33,7 @@ import { Chat, type ChatLine } from "./chat";
 import { LabelForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
 import { shipment, user, type Address } from "@/db/schema";
+import { reconcileCheckouts } from "@/lib/payments";
 import { shippoConfigured } from "@/lib/shippo";
 import { eq } from "drizzle-orm";
 
@@ -48,8 +49,12 @@ export const metadata: Metadata = { title: "Deal" };
 export default async function DealPage({ params, searchParams }: PageProps<"/deals/[id]">) {
   const [{ id }, { paid }] = await Promise.all([params, searchParams]);
   const me = await requireUser(`/deals/${id}`);
-  const d = await getDealForUser(id, me.id);
+  let d = await getDealForUser(id, me.id);
   if (!d) notFound();
+  if (paid && d.role === "buyer" && d.stage === "confirmed") {
+    await reconcileCheckouts(d.id);
+    d = (await getDealForUser(id, me.id))!;
+  }
   const [messages, [ship], [seller]] = await Promise.all([
     getMessages(d.id),
     db.select().from(shipment).where(eq(shipment.dealId, d.id)),
