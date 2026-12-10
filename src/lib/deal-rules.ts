@@ -162,7 +162,7 @@ export function canCounter(d: DealFacts, role: Role, cents: number): Verdict {
   if (role !== "seller") return no("Only the seller can make a counter-offer.");
   if (d.stage !== "talking") return no("The price is locked once both sides confirm.");
   if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Use a whole-dollar price.");
-  if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no(`Counter between ${formatMoney(MIN_PRICE_CENTS)} and ${formatMoney(MAX_PRICE_CENTS)}.`);
+  if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no(`Counter between $1 and ${formatMoney(MAX_PRICE_CENTS)}.`);
   if (cents === d.priceCents) return no("That's already the price.");
   return ok;
 }

@@ -163,10 +163,6 @@ export async function labelUrl(transactionId: string) {
 /** The carrier's current status, e.g. TRANSIT or DELIVERED. Read from Shippo, never from a webhook body. */
 export async function trackingStatus(carrier: string, trackingNumber: string) {
   const token = SHIPPO_CARRIER[carrier] ?? carrier.toLowerCase();
-  // Shippo's test mode only tracks its made-up "shippo" carrier, and answers 400 for
-  // real carriers' numbers (test labels get those). Report "no status yet" instead of
-  // failing every webhook and daily re-check on the test site.
-  if ((process.env.SHIPPO_API_KEY ?? "").startsWith("shippo_test_") && token !== "shippo") return null;
   const t = await call<{ tracking_status?: { status?: string } | null }>(
     `/tracks/${encodeURIComponent(token)}/${encodeURIComponent(trackingNumber)}`,
   );

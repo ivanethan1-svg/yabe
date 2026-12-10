@@ -2,7 +2,6 @@
 
 import { useActionState, useState } from "react";
 import { buyLabelAction, counterAction, markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
-import { MIN_PRICE_CENTS } from "@/lib/rules";
 
 export function ShipForm({ dealId }: { dealId: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(markShippedAction, {});
@@ -113,7 +112,7 @@ export function CounterForm({ dealId, label }: { dealId: string; label: string }
         Your price
         <div className="pin">
           <b>$</b>
-          <input name="price" type="number" min={MIN_PRICE_CENTS / 100} step={1} required inputMode="numeric" autoFocus defaultValue={state.values?.price} />
+          <input name="price" type="number" min={1} step={1} required inputMode="numeric" autoFocus defaultValue={state.values?.price} />
         </div>
       </label>
       <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Send counter-offer"}</button>

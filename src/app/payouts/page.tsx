@@ -1,8 +1,7 @@
 import { refreshPayoutsAction, setUpPayoutsAction } from "@/app/actions";
 import { db } from "@/db";
 import { user } from "@/db/schema";
-import { formatMoney, SELLER_FEE_LABEL } from "@/lib/money";
-import { refreshPayoutStatus, sellerOwes } from "@/lib/payments";
+import { refreshPayoutStatus } from "@/lib/payments";
 import { requireUser } from "@/lib/session";
 import { stripeConfigured } from "@/lib/stripe";
 import { eq } from "drizzle-orm";
@@ -15,21 +14,14 @@ export default async function PayoutsPage({ searchParams }: PageProps<"/payouts"
   const [u] = await db.select().from(user).where(eq(user.id, me.id));
   // Coming back from Stripe's onboarding: re-check right away instead of waiting for the webhook.
   const ready = back && u.stripeAccountId && stripeConfigured() ? await refreshPayoutStatus(me.id) : u.payoutsEnabled;
-  const owed = await sellerOwes(me.id);
 
   return (
     <div style={{ maxWidth: 620 }}>
       <h1>Payouts</h1>
       <p className="sub">
         When you sell on Yabe, the buyer&apos;s money is held until they have the item. Then Yabe sends your share
-        (the price minus the {SELLER_FEE_LABEL} Yabe fee) to your bank through Stripe, our payments partner.
+        (the price minus the 8% fee) to your bank through Stripe, our payments partner.
       </p>
-      {owed > 0 && (
-        <p className="note" style={{ marginTop: 22 }}>
-          You owe Yabe {formatMoney(owed)} for shipping labels and card fees on sales that were refunded because of
-          your side (not shipped in time, or not as described). It comes out of your next payout.
-        </p>
-      )}
       <div className="panel" style={{ marginTop: 22 }}>
         {!stripeConfigured() ? (
           <p className="note">Payments aren&apos;t switched on for this site yet.</p>

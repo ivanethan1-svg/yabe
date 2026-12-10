@@ -1,4 +1,3 @@
-import { BUYER_PROTECTION_LABEL } from "@/lib/money";
 import { requireUser } from "@/lib/session";
 import { PostForm } from "./post-form";
 
@@ -13,7 +12,7 @@ export default async function PostPage() {
           <h1>What are you hunting for?</h1>
           <p className="sub">
             Describe the item and the price you will pay for it. Shipping is separate: Yabe estimates it from the
-            seller&apos;s location and the item, and adds it with a {BUYER_PROTECTION_LABEL} buyer protection fee at checkout.
+            seller&apos;s location and the item, and adds it with a 3% buyer protection fee at checkout.
           </p>
         </div>
       </div>

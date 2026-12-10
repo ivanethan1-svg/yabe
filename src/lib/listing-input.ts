@@ -18,7 +18,7 @@ export const listingInput = z.object({
     z
       .number({ error: "Enter a price." })
       .int("Use a whole-dollar price.")
-      .min(MIN_PRICE_CENTS / 100, `The price must be at least $${MIN_PRICE_CENTS / 100}.`)
+      .min(MIN_PRICE_CENTS / 100, "The price must be at least $1.")
       .max(MAX_PRICE_CENTS / 100, `The price can be at most ${formatMoney(MAX_PRICE_CENTS)}.`),
   ),
   condition: z.enum(CONDITIONS, { error: "Pick a condition." }),

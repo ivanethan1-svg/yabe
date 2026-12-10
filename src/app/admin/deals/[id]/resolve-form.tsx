@@ -59,11 +59,11 @@ export function ResolveForm({ dealId, payout, refund, price, sellerName, buyerNa
           <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="seller" required defaultChecked={v.returnPaidBy === "seller"} style={radio} />
-              <span>Seller at fault: {buyerName} gets all {refund} back. {sellerName} pays back Yabe&apos;s labels and card fee from their next payouts.</span>
+              <span>Seller at fault: Yabe covers the label, {buyerName} gets all {refund} back.</span>
             </label>
             <label style={row}>
               <input type="radio" name="returnPaidBy" value="buyer" required defaultChecked={v.returnPaidBy === "buyer"} style={radio} />
-              <span>Buyer&apos;s choice or fault: {buyerName} gets the {price} item price back minus the return label. Shipping and the protection fee aren&apos;t refunded.</span>
+              <span>Buyer at fault: the label cost comes off {buyerName}&apos;s refund.</span>
             </label>
           </div>
         )}
@@ -81,18 +81,6 @@ export function ResolveForm({ dealId, payout, refund, price, sellerName, buyerNa
           <input type="radio" name="decision" value="buyer" required defaultChecked={v.decision === "buyer"} style={radio} />
           <span><b>Full refund, buyer keeps it</b>: {buyerName} gets back {refund}. For items that never arrived or aren&apos;t worth sending back.</span>
         </label>
-        {choice === "buyer" && (
-          <div style={{ display: "grid", gap: 6, marginLeft: 24 }}>
-            <label style={row}>
-              <input type="radio" name="fault" value="seller" required defaultChecked={v.fault === "seller"} style={radio} />
-              <span>Seller at fault (fake, wrong item, not as described): {sellerName} pays back Yabe&apos;s label and card fee from their next payouts.</span>
-            </label>
-            <label style={row}>
-              <input type="radio" name="fault" value="none" required defaultChecked={v.fault === "none"} style={radio} />
-              <span>No one&apos;s fault (lost by the carrier): Yabe covers its costs. File a claim with the carrier.</span>
-            </label>
-          </div>
-        )}
       </fieldset>
       <label>
         Explanation (both sides see this in the chat and by email)

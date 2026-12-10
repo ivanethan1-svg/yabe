@@ -107,11 +107,8 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 {paid.refundedCents > 0 && <><span>Refunded</span><span>{formatMoney(paid.refundedCents)}</span></>}
                 <span>Seller {paid.transferId ? "got" : "would get"}</span>
                 <span>{formatMoney(paid.payoutCents ?? sellerPayout(d.priceCents))}</span>
-                {paid.sellerFeeCents != null && <><span>Yabe seller fee</span><span>{formatMoney(paid.sellerFeeCents)}</span></>}
-                {paid.deductedCents > 0 && <><span>Kept for what the seller owed</span><span>{formatMoney(paid.deductedCents)}</span></>}
-                {paid.stripeFeeCents != null && <><span>Stripe card fee</span><span>{formatMoney(paid.stripeFeeCents)}</span></>}
                 <span>Status</span>
-                <span>{d.stage === "refunded" || paid.status === "refunded" ? "Refunded" : paid.transferId ? "Paid to seller" : "Held by Yabe"}</span>
+                <span>{paid.status === "refunded" ? "Refunded" : paid.transferId ? "Paid to seller" : "Held by Yabe"}</span>
               </div>
             ) : (
               <p className="note">Not paid yet.</p>

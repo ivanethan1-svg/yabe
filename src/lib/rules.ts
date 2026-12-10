@@ -39,28 +39,10 @@ export const BANNED_ITEMS = [
   "counterfeits",
 ] as const;
 
-/**
- * Seller fee, taken from the payout: 8%, and never less than $2 a sale (Ethan, Dec 10:
- * "standard fees so we don't lose money"). Every sale costs Yabe a fixed 30c card fee,
- * a 25c payout fee and Stripe's $2 a month per seller who gets paid, so a percentage
- * alone loses money on small sales. eBay ($0.30-0.40 an order) and Grailed ($1.99
- * minimum) do the same.
- */
+/** Seller fee, taken from the payout: 8%. */
 export const SELLER_FEE_RATE = 0.08;
-export const SELLER_FEE_MIN_CENTS = 2_00;
-/**
- * Buyer protection fee, added at checkout: 3% of the item price plus 50c (Vinted
- * charges 5% + $0.70, Mercari 3.6%). The 50c covers Stripe's fixed 30c per card payment.
- */
+/** Buyer protection fee, added at checkout: 3%. */
 export const BUYER_PROTECTION_RATE = 0.03;
-export const BUYER_PROTECTION_FIXED_CENTS = 50;
-/**
- * What Stripe charges per US card payment (2.9% + 30c). Stripe keeps it even when
- * Yabe refunds, so it's one of the costs a seller pays back when a refund is their fault.
- * Used only when Stripe's actual fee for the payment wasn't recorded.
- */
-export const CARD_FEE_RATE = 0.029;
-export const CARD_FEE_FIXED_CENTS = 30;
 /** Over this price (in cents) the seller must send a photo and delivery needs a signature. */
 export const HIGH_VALUE_CENTS = 500_00;
 
@@ -107,11 +89,8 @@ export const MAX_OPEN_DEALS_PER_SELLER = 10;
 /** Failed payout attempts before staff are emailed. */
 export const PAYOUT_FAILURES_BEFORE_ALERT = 2;
 
-/**
- * Listing prices and counter-offers are whole dollars between $5 and $10,000 (Ethan, Dec 2026).
- * The floor was $1; it went up to $5 with the $2 minimum seller fee, so a seller always keeps most of the price.
- */
-export const MIN_PRICE_CENTS = 5_00;
+/** Listing prices and counter-offers are whole dollars between $1 and $10,000 (Ethan, Dec 2026). */
+export const MIN_PRICE_CENTS = 1_00;
 export const MAX_PRICE_CENTS = 10_000_00;
 
 export function isPickupOnly(category: string) {
