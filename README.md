@@ -93,6 +93,23 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
   sellers type in their own tracking number.
 - Furniture is local pickup only: the seller's ZIP must share its first three digits with the buyer's.
 
+## Put it online (Vercel + Neon)
+
+1. Import the GitHub repo as a Vercel project (framework: Next.js). `vercel.json` runs the database migrations
+   before each build and schedules the daily payout job.
+2. Add Neon from the Vercel Marketplace and connect it to the project. It sets `DATABASE_URL` (pooled, used by the
+   app) and `DATABASE_URL_UNPOOLED` (direct, used for migrations). Yabe has its own sign-in, so Neon Auth can stay off.
+3. Add a Vercel Blob store (private) to the project for chat photos. It sets `BLOB_READ_WRITE_TOKEN`.
+4. Set the other settings from `.env.example` in the project's Environment Variables, with `BETTER_AUTH_URL` set to
+   the site's address. For a private test site, set `SITE_PASSWORD` and `YABE_TEST_TOOLS=true`.
+5. Add the domain in the project's Domains settings and point DNS at it as Vercel shows.
+6. Webhooks: in Stripe (test mode) add an endpoint `https://<site>/api/stripe/webhook` for
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired` and
+   `account.updated` (connected accounts too), and put its `whsec_` secret in `STRIPE_WEBHOOK_SECRET`. In Shippo add
+   `https://<site>/api/shippo/webhook?token=<SHIPPO_WEBHOOK_TOKEN>` for `track_updated`.
+
+Vercel's free Hobby plan is for non-commercial use, so move to Pro before taking real orders.
+
 ## Settings
 
 Every setting is listed with an explanation in `.env.example`. Keys go in the hosting settings, never in the code.
