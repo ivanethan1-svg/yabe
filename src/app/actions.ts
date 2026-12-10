@@ -39,6 +39,20 @@ import {
   undoConfirm,
 } from "@/lib/deals";
 import { closeListing, createListing } from "@/lib/listings";
+import {
+  aiScreeningOn,
+  dismissCase,
+  fileReport,
+  removeCaseListing,
+  reopenCase,
+  screenListing,
+  setAiBudget,
+  setAiMode,
+  suspendCaseMember,
+  triageCase,
+  warnCaseMember,
+} from "@/lib/moderation";
+import { after } from "next/server";
 import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
 import { testToolsOn } from "@/lib/test-tools";
@@ -158,7 +172,19 @@ export async function postListing(_prev: FormState, form: FormData): Promise<For
   if (!(await allowAttempt(`listing:user:${me.id}`, 20, 24 * 60 * 60))) {
     return { error: "You've posted a lot of listings today. Try again tomorrow.", values: formValues(form) };
   }
-  const id = await createListing(me.id, parsed.data);
+  // With the AI checker on, the post waits (a few seconds, 2 minutes at most) for its check.
+  const screening = (await aiScreeningOn()) ? "pending" : "clear";
+  const id = await createListing(me.id, parsed.data, screening);
+  if (screening === "pending") {
+    after(() =>
+      screenListing(id)
+        .then(() => {
+          revalidatePath("/");
+          flushEmailsSoon();
+        })
+        .catch((e) => console.error("Listing check failed", e)),
+    );
+  }
   revalidatePath("/");
   redirect(`/listings/${id}?posted=1`);
 }
@@ -461,4 +487,79 @@ export async function removeListingAction(_prev: FormState, form: FormData): Pro
     return { error: "Tell the buyer why in a sentence or two (they get it by email).", values: formValues(form) };
   }
   return staffStep(form, `/listings/${id}`, () => removeListing(id, reason), [`/listings/${id}`, "/"]);
+}
+
+// ---------------------------------------------------------------------------
+// Reports and AI screening
+// ---------------------------------------------------------------------------
+
+export async function reportAction(_prev: FormState & { done?: boolean }, form: FormData): Promise<FormState & { done?: boolean }> {
+  const targetType = String(form.get("targetType") ?? "");
+  const targetId = String(form.get("targetId") ?? "");
+  const me = await requireUser(`/report?${targetType}=${encodeURIComponent(targetId)}`);
+  if (targetType !== "listing" && targetType !== "member" && targetType !== "message") return { error: "Nothing to report." };
+  let result: { caseId: string; triage: boolean };
+  try {
+    result = await fileReport(me.id, {
+      targetType,
+      targetId,
+      reason: String(form.get("reason") ?? ""),
+      note: String(form.get("note") ?? ""),
+    });
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message, values: formValues(form) };
+    throw e;
+  }
+  if (result.triage) {
+    after(() => triageCase(result.caseId).then(flushEmailsSoon).catch((e) => console.error("Report triage failed", e)));
+  }
+  return { done: true };
+}
+
+async function caseStep(form: FormData, run: (staffId: string, caseId: string) => Promise<unknown>): Promise<FormState> {
+  const caseId = String(form.get("caseId") ?? "");
+  return staffStep(form, `/admin/reports/${caseId}`, (staffId) => run(staffId, caseId), ["/admin", "/admin/reports", `/admin/reports/${caseId}`, "/"]);
+}
+
+function caseNote(form: FormData, min = 10): string | FormState {
+  const note = String(form.get("note") ?? "").trim();
+  if (note.length < min) return { error: "Add a sentence on why. It goes in the case history.", values: formValues(form) };
+  if (note.length > 1000) return { error: "Keep it under 1,000 characters.", values: formValues(form) };
+  return note;
+}
+
+export async function dismissCaseAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const note = caseNote(form, 3);
+  if (typeof note !== "string") return note;
+  return caseStep(form, (staffId, caseId) => dismissCase(staffId, caseId, note));
+}
+
+export async function reopenCaseAction(_prev: FormState, form: FormData): Promise<FormState> {
+  return caseStep(form, reopenCase);
+}
+
+export async function removeCaseListingAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const note = caseNote(form);
+  if (typeof note !== "string") return note;
+  return caseStep(form, (staffId, caseId) => removeCaseListing(staffId, caseId, note));
+}
+
+export async function warnCaseMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const note = caseNote(form);
+  if (typeof note !== "string") return note;
+  return caseStep(form, (staffId, caseId) => warnCaseMember(staffId, caseId, note));
+}
+
+export async function suspendCaseMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const note = caseNote(form);
+  if (typeof note !== "string") return note;
+  return caseStep(form, (staffId, caseId) => suspendCaseMember(staffId, caseId, note));
+}
+
+export async function aiModeAction(_prev: FormState, form: FormData): Promise<FormState> {
+  return staffStep(form, "/admin/reports", (staffId) => setAiMode(staffId, String(form.get("mode") ?? "")), ["/admin", "/admin/reports"]);
+}
+
+export async function aiBudgetAction(_prev: FormState, form: FormData): Promise<FormState> {
+  return staffStep(form, "/admin/reports", (staffId) => setAiBudget(staffId, String(form.get("budget") ?? "")), ["/admin", "/admin/reports"]);
 }

@@ -128,6 +128,9 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
             <Steps d={d} />
             <DealActions d={d} otherName={otherName} x={extras} />
             <Summary d={d} />
+            <Link href={`/report?member=${d.role === "buyer" ? d.sellerId : d.buyerId}`} className="who">
+              Report {otherName}
+            </Link>
           </div>
         </aside>
       </div>

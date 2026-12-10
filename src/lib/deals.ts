@@ -274,11 +274,11 @@ export async function sendMessage(
   dealId: string,
   userId: string,
   content: { body: string } | { photoKey: string },
-) {
-  await db.transaction(async (tx) => {
+): Promise<string> {
+  return db.transaction(async (tx) => {
     const { d } = await lockDeal(tx, dealId, userId);
     check(canChat(d.stage));
-    await tx.insert(message).values({ dealId, senderId: userId, ...content });
+    const [sent] = await tx.insert(message).values({ dealId, senderId: userId, ...content }).returning({ id: message.id });
     await tx.update(deal).set({ updatedAt: new Date() }).where(eq(deal.id, dealId));
     // At most one "new message" email per deal and person every 30 minutes, so a chat doesn't flood their inbox.
     const other = d.buyerId === userId ? "seller" : "buyer";
@@ -296,6 +296,7 @@ export async function sendMessage(
         "Reply",
       );
     }
+    return sent.id;
   });
 }
 

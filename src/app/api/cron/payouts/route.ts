@@ -1,4 +1,5 @@
 import { flushEmails } from "@/lib/email";
+import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
 
 /**
@@ -15,6 +16,7 @@ export async function GET(req: Request) {
     return new Response("Unauthorized", { status: 401 });
   }
   const result = await runDailyJobs();
+  await clearStalePending();
   const emails = await flushEmails(200);
   return Response.json({ ...result, emailsSent: emails.sent });
 }

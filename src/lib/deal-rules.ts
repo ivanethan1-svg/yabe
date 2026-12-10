@@ -1,3 +1,4 @@
+import { listingVisible } from "./moderation-rules";
 import type { DealStage } from "@/db/schema";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
@@ -40,8 +41,15 @@ const ok: Verdict = { ok: true };
 const no = (reason: string): Verdict => ({ ok: false, reason });
 
 /** `openDeals`: how many deals this seller already has going that haven't shipped yet. */
-export function canAccept(l: { status: string; buyerId: string }, sellerId: string, openDeals = 0): Verdict {
+export function canAccept(
+  l: { status: string; buyerId: string; screening?: string; createdAt?: Date },
+  sellerId: string,
+  openDeals = 0,
+): Verdict {
   if (l.buyerId === sellerId) return no("You can't accept your own listing.");
+  if (l.screening && l.createdAt && !listingVisible({ screening: l.screening, createdAt: l.createdAt })) {
+    return no("This listing is being reviewed by Yabe staff.");
+  }
   if (l.status === "talking") return no("Another seller is already talking with this buyer.");
   if (l.status !== "open") return no("This listing is no longer available.");
   if (openDeals >= MAX_OPEN_DEALS_PER_SELLER) {

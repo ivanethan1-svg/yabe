@@ -14,6 +14,7 @@ import { activeDealForListing } from "@/lib/deals";
 import { getListing } from "@/lib/listings";
 import { formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
+import { listingVisible } from "@/lib/moderation-rules";
 import { getCurrentUser } from "@/lib/session";
 
 export async function generateMetadata({ params }: PageProps<"/listings/[id]">): Promise<Metadata> {
@@ -26,6 +27,9 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
   const [l, me] = await Promise.all([getListing(id), getCurrentUser()]);
   if (!l) notFound();
   const mine = me?.id === l.buyerId;
+  const visible = listingVisible(l);
+  // A post the AI checker is looking at, or held for staff, is only shown to its buyer and to staff.
+  if (!visible && !mine && !isAdmin(me)) notFound();
   const savedZip = me
     ? ((await db.select({ a: user.shipFrom }).from(user).where(eq(user.id, me.id)))[0]?.a?.zip ?? "")
     : "";
@@ -34,7 +38,14 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
 
   return (
     <>
-      {posted && mine && <p className="banner" role="status">Your listing is live on the wanted board.</p>}
+      {mine && l.status === "open" && l.screening === "held" ? (
+        <p className="banner" role="status">Your listing is waiting for a quick review by Yabe staff before it goes on the board.</p>
+      ) : mine && l.status === "open" && !visible ? (
+        <p className="banner" role="status">We&apos;re giving your listing a quick check. It&apos;ll be on the wanted board in a moment.</p>
+      ) : (
+        posted && mine && <p className="banner" role="status">Your listing is live on the wanted board.</p>
+      )}
+      {!visible && !mine && <p className="alert" role="status">Staff view: this post is {l.screening === "held" ? "held for review" : "being checked"} and hidden from the board.</p>}
       <Link href="/" className="who">← Wanted board</Link>
       <div className="detail" style={{ marginTop: 14 }}>
         <div className="art">
@@ -60,7 +71,7 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
                 <button className="btn ghost wide">Take down this listing</button>
               </form>
             ) : null
-          ) : l.status === "open" ? (
+          ) : l.status === "open" && visible ? (
             <>
               <AcceptForm
                 listingId={l.id}
@@ -85,6 +96,10 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
           )}
           {isHighValue(l.priceCents) && (
             <p className="who" style={{ margin: 0 }}>Over $500: the seller sends photos first, and delivery needs a signature.</p>
+          )}
+
+          {me && !mine && (
+            <Link href={`/report?listing=${l.id}`} className="who" style={{ justifySelf: "start" }}>Report this listing</Link>
           )}
 
           {isAdmin(me) && !mine && (

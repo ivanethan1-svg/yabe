@@ -80,9 +80,15 @@ export default function TermsPage() {
 
       <h2>4. Prohibited items</h2>
       <p>
-        You may not buy or sell: {BANNED_ITEMS.join(", ")}, stolen goods, recalled or unsafe products, items that
-        infringe someone else&apos;s rights, anything illegal to sell or ship, or anything else we decide is not a fit
-        for Yabe. We may remove listings and cancel deals that break this rule.
+        You may not buy or sell: {BANNED_ITEMS.join(", ")}, items that infringe someone else&apos;s rights,
+        anything illegal to sell or ship, or anything else we decide is not a fit for Yabe. We may remove listings and
+        cancel deals that break this rule.
+      </p>
+      <p>
+        <b>Reports and checks.</b> Anyone can report a wanted listing, a member, or a message or photo in their deal.
+        An automated checker reviews new wanted listings, photos sent in deals, and reports, and may hold a listing
+        for a short staff review. Yabe staff make every decision to remove content, warn or suspend. Don&apos;t file
+        false or spiteful reports: repeated false reports can lead to a warning or suspension.
       </p>
 
       <h2>5. Fees</h2>
@@ -185,7 +191,8 @@ export default function TermsPage() {
         You own the listings, messages and photos you post. You give Yabe a license to store, show and use them to run
         the marketplace, settle disputes, prevent fraud and meet legal duties. Don&apos;t post anything illegal,
         harassing, misleading, or that you don&apos;t have the right to share. Messages and photos in a deal can be read
-        by the other side, and by Yabe staff when a problem is reported or a card payment is disputed.
+        by the other side, by our automated checker (photos), and by Yabe staff when a problem or a message is reported,
+        a card payment is disputed, or the checker flags something.
       </p>
 
       <h2>10. Conduct</h2>

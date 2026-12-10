@@ -4,6 +4,8 @@ import { renameMemberAction, suspendMemberAction, unsuspendMemberAction, waiveSe
 import { getMember, isAdmin, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
+import { memberReportHistory } from "@/lib/moderation";
+import { CaseList } from "../../reports/case-list";
 import { StaffForm } from "../../staff-form";
 
 export const metadata = { title: "Staff: member" };
@@ -16,6 +18,7 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   const m = await getMember(decodeURIComponent(id));
   if (!m) notFound();
   const u = m.user;
+  const reports = await memberReportHistory(u.id);
   const staff = isAdmin(u);
   const owed = m.charges
     .filter((c) => !c.settledAt && !c.waivedAt)
@@ -35,6 +38,13 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
       </div>
       <div className="case">
         <section style={{ display: "grid", gap: 24, alignContent: "start" }}>
+          <div>
+            <h2 style={{ marginBottom: 12 }}>Reports about {u.name} ({reports.against.length})</h2>
+            <p className="who" style={{ marginTop: 0 }}>
+              Reports {u.name} filed: {reports.filed.total} ({reports.filed.upheld} upheld, {reports.filed.dismissed} dismissed)
+            </p>
+            <CaseList rows={reports.against} empty="None." />
+          </div>
           <div>
             <h2 style={{ marginBottom: 12 }}>Deals ({m.deals.length})</h2>
             {m.deals.length === 0 ? (

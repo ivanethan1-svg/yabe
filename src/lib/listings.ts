@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { listing, user, type ListingStatus } from "@/db/schema";
 import type { ListingInput } from "./listing-input";
@@ -16,6 +16,7 @@ const withBuyer = {
   details: listing.details,
   shipToZip: listing.shipToZip,
   status: listing.status,
+  screening: listing.screening,
   createdAt: listing.createdAt,
 };
 
@@ -31,10 +32,22 @@ export type ListingView = {
   details: string | null;
   shipToZip: string;
   status: ListingStatus;
+  screening: "pending" | "clear" | "held";
   createdAt: Date;
 };
 
-export async function createListing(buyerId: string, input: ListingInput) {
+/**
+ * Shown on the board: posts that passed the AI check (or weren't checked), and
+ * posts still being checked after 2 minutes, so a slow or broken AI never hides
+ * a post for long. Posts the AI held wait for staff.
+ */
+const onBoard = or(
+  eq(listing.screening, "clear"),
+  and(eq(listing.screening, "pending"), sql`${listing.createdAt} < now() - interval '2 minutes'`),
+);
+
+/** `screening: "pending"` hides the post until the AI checker has looked (see src/lib/moderation.ts). */
+export async function createListing(buyerId: string, input: ListingInput, screening: "pending" | "clear" = "clear") {
   const [row] = await db
     .insert(listing)
     .values({
@@ -46,6 +59,7 @@ export async function createListing(buyerId: string, input: ListingInput) {
       size: input.size,
       details: input.details,
       shipToZip: input.shipToZip,
+      screening,
     })
     .returning({ id: listing.id });
   return row.id;
@@ -57,7 +71,7 @@ export async function listBoard(opts: {
   excludeBuyerId?: string;
   limit?: number;
 }): Promise<ListingView[]> {
-  const conditions = [inArray(listing.status, ["open", "talking"])];
+  const conditions = [inArray(listing.status, ["open", "talking"]), onBoard];
   if (opts.category) conditions.push(eq(listing.category, opts.category));
   if (opts.excludeBuyerId) conditions.push(ne(listing.buyerId, opts.excludeBuyerId));
   return db
