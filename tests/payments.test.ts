@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
-import { deal, dispute, emailOutbox, listing, payment, sellerCharge, sellerChargeCollection, user } from "@/db/schema";
+import { deal, dispute, emailOutbox, listing, moneyEntry, moneyIssue, payment, sellerCharge, sellerChargeCollection, staffAction, stripeEvent, user } from "@/db/schema";
 
 // A stand-in for Stripe that records what Yabe asks it to do.
 const calls: { method: string; args: unknown[] }[] = [];
@@ -9,6 +9,17 @@ let sessionCount = 0;
 // What each fake checkout session charges, so retrieve() can report it like Stripe.
 const sessionTotals = new Map<string, number>();
 let overrideAmount: number | null = null;
+// What each fake charge took and has had refunded, by checkout session id.
+const chargedOn = new Map<string, number>();
+const refundedOn = new Map<string, number>();
+let refundCount = 0;
+let transferCount = 0;
+type FakeBt = { id: string; type: string; reporting_category: string; amount: number; fee: number; net: number; currency: string; created: number; source: string | null; description: string | null };
+let stripeHistory: FakeBt[] = [];
+let stripeAvailable = 0;
+let stripePending = 0;
+let payoutInterval = "manual";
+let transfersMade: { id: string; transfer_group?: string; amount: number; metadata: Record<string, string>; reversed: boolean }[] = [];
 // Stripe Tax: whether it's set up, and the rate the fake charges (0 = buyer outside Texas).
 let taxStatus = "active";
 let taxRate = 0;
@@ -41,6 +52,7 @@ const fakeStripe = {
       retrieve: record("sessions.retrieve", (id) => {
         const subtotal = sessionTotals.get(id as string)!;
         const tax = Math.round(subtotal * taxRate);
+        chargedOn.set(id as string, overrideAmount ?? subtotal + tax);
         const address = taxRate
           ? { line1: "100 Congress Ave", city: "Austin", state: "TX", postal_code: "78701", country: "US" }
           : { line1: "1 W Elm St", city: "Chicago", state: "IL", postal_code: "60610", country: "US" };
@@ -60,9 +72,56 @@ const fakeStripe = {
     },
   },
   tax: { settings: { retrieve: record("tax.settings.retrieve", () => ({ status: taxStatus })) } },
-  refunds: { create: record("refunds.create", () => ({ id: "re_1" })) },
-  transfers: { create: record("transfers.create", () => ({ id: "tr_1" })) },
+  // Yabe's own Stripe balance, its history, and its payout setting (for the books checks).
+  balanceTransactions: {
+    list: (params: { created: { gte: number } }) =>
+      (async function* () {
+        yield* stripeHistory.filter((bt) => bt.created >= params.created.gte);
+      })(),
+  },
+  balance: {
+    retrieve: record("balance.retrieve", () => ({ available: [{ amount: stripeAvailable, currency: "usd" }], pending: [{ amount: stripePending, currency: "usd" }] })),
+  },
+  balanceSettings: {
+    retrieve: record("balanceSettings.retrieve", () => ({ payments: { payouts: { schedule: { interval: payoutInterval }, status: "enabled" } } })),
+  },
+  payouts: { create: record("payouts.create", (params) => ({ id: "po_1", ...(params as object) })) },
+  webhooks: {
+    constructEvent: (body: string, sig: string) => {
+      if (sig !== "good") throw new Error("bad signature");
+      return JSON.parse(body);
+    },
+  },
+  // Refunds and transfers are remembered like Stripe does, so Yabe's double-pay checks can ask.
+  refunds: {
+    create: record("refunds.create", (params) => {
+      const { payment_intent, amount } = params as { payment_intent: string; amount?: number };
+      const cs = payment_intent.replace("pi_for_", "");
+      const charged = chargedOn.get(cs) ?? 0;
+      const amt = amount ?? charged - (refundedOn.get(cs) ?? 0);
+      refundedOn.set(cs, (refundedOn.get(cs) ?? 0) + amt);
+      return { id: `re_${++refundCount}`, amount: amt };
+    }),
+  },
+  charges: {
+    retrieve: record("charges.retrieve", (id) => {
+      const cs = String(id).replace("ch_for_", "");
+      return { id, amount: chargedOn.get(cs) ?? 0, amount_refunded: refundedOn.get(cs) ?? 0, balance_transaction: { fee: 3_65 } };
+    }),
+  },
+  transfers: {
+    create: record("transfers.create", (params) => {
+      const t = { id: `tr_${++transferCount}`, reversed: false, ...(params as object) } as { id: string; transfer_group?: string; amount: number; metadata: Record<string, string>; reversed: boolean };
+      transfersMade.push(t);
+      return t;
+    }),
+    list: record("transfers.list", (params) => ({
+      data: transfersMade.filter((t) => t.transfer_group === (params as { transfer_group: string }).transfer_group),
+    })),
+  },
 };
+// Webhooks send emails "after the response"; in tests, right away.
+vi.mock("next/server", async (orig) => ({ ...(await orig<object>()), after: (fn: () => unknown) => void fn() }));
 vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
 
 // A stand-in for Shippo.
@@ -122,8 +181,18 @@ const called = (m: string) => calls.filter((c) => c.method === m);
 
 beforeEach(async () => {
   calls.length = 0;
+  chargedOn.clear();
+  refundedOn.clear();
+  transfersMade = [];
+  taxRate = 0;
+  taxStatus = "active";
+  overrideAmount = null;
+  stripeHistory = [];
+  stripeAvailable = 0;
+  stripePending = 0;
+  payoutInterval = "manual";
   await db.execute(
-    sql`truncate table "email_outbox", "rate_limit", "dispute", "payment", "message", "deal", "listing", "user" cascade`,
+    sql`truncate table "email_outbox", "rate_limit", "dispute", "payment", "message", "deal", "listing", "user", "money_entry", "money_issue", "money_sync", "stripe_event" cascade`,
   );
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
@@ -982,5 +1051,318 @@ describe("sales tax (Stripe Tax)", () => {
     expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: refund });
     const p = await payFor(dealId);
     expect(p.taxRefundedCents).toBe(before.taxCents - keptTax);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The books, the Stripe checks and the staff Money report
+// ---------------------------------------------------------------------------
+
+describe("the books", () => {
+  const books = () => import("@/lib/books");
+  const entries = async (dealId?: string) =>
+    (await db.select().from(moneyEntry)).filter((e) => !dealId || e.dealId === dealId);
+  /** Every account's net (debit - credit) across the given entries. */
+  const nets = (es: (typeof moneyEntry.$inferSelect)[]) => {
+    const n: Record<string, number> = {};
+    for (const e of es) for (const l of e.lines) n[l.account] = (n[l.account] ?? 0) + l.debit - l.credit;
+    return n;
+  };
+  const balanced = (es: (typeof moneyEntry.$inferSelect)[]) =>
+    es.every((e) => e.lines.reduce((s, l) => s + l.debit - l.credit, 0) === 0);
+
+  it("a finished sale: payment in, seller paid, the rest is Yabe's income", async () => {
+    const { dealId } = await paidDeal();
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    let es = await entries(dealId);
+    expect(es.map((e) => e.kind)).toEqual(["payment"]);
+    expect(nets(es)).toMatchObject({ "Stripe balance": p.totalCents, "Deals in progress": -(p.totalCents - p.taxCents) });
+
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    es = await entries(dealId);
+    expect(es.map((e) => e.kind).sort()).toEqual(["deal_closed", "payment"]);
+    expect(balanced(es)).toBe(true);
+    const n = nets(es);
+    expect(n["Deals in progress"]).toBe(0);
+    expect(n["Stripe balance"]).toBe(p.totalCents - 92_00);
+    expect(n["Seller fees"]).toBe(-8_00);
+    expect(n["Buyer protection fees"]).toBe(-p.protectionCents);
+    expect(n["Shipping charged"]).toBe(-p.shippingCents);
+    expect(es.find((e) => e.kind === "deal_closed")?.stripeId).toBe(transfersMade[0].id);
+  });
+
+  it("a refund takes the money back out of the deal, and nothing becomes income", async () => {
+    const { dealId } = await paidDeal();
+    await payments.staffCancelDeal(dealId, "staff", "The package was lost in transit.");
+    const es = await entries(dealId);
+    expect(es.map((e) => e.kind).sort()).toEqual(["deal_closed", "payment", "refund"]);
+    expect(balanced(es)).toBe(true);
+    const n = nets(es);
+    expect(n["Deals in progress"] ?? 0).toBe(0);
+    expect(n["Stripe balance"] ?? 0).toBe(0);
+    expect(Object.keys(n).filter((a) => n[a] !== 0)).toEqual([]);
+  });
+
+  it("buyer at fault: Yabe keeps the shipping and protection as income", async () => {
+    const { dealId } = await paidDeal();
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    await payments.staffCancelDeal(dealId, "staff", "Buyer changed their mind after paying.", "buyer");
+    const n = nets(await entries(dealId));
+    expect(n["Deals in progress"] ?? 0).toBe(0);
+    expect(n["Buyer protection fees"]).toBe(-p.protectionCents);
+    expect(n["Shipping charged"]).toBe(-p.shippingCents);
+  });
+
+  it("sales tax is owed to the state until refunded, and never income", async () => {
+    taxRate = 0.0825;
+    try {
+      const { dealId } = await paidDeal();
+      const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+      expect(p.taxCents).toBeGreaterThan(0);
+      await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+      await payments.markDelivered(dealId);
+      await payments.reportProblem(dealId, "maya", "Box was crushed and one shoe is scuffed.");
+      await payments.resolveDispute(dealId, "staff", { kind: "partial", refundCents: 20_00 }, "Scuffed: $20 back.");
+      const es = await entries(dealId);
+      expect(balanced(es)).toBe(true);
+      const n = nets(es);
+      const [after] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+      expect(n["Deals in progress"] ?? 0).toBe(0);
+      expect(n["Sales tax owed"]).toBe(-(after.taxCents - after.taxRefundedCents));
+      expect(n["Seller fees"]).toBe(-6_40); // 8% of the $80 the price came down to
+    } finally {
+      taxRate = 0;
+    }
+  });
+
+  it("won't refund again if Stripe shows a refund Yabe doesn't know about", async () => {
+    const { dealId, sessionId } = await paidDeal();
+    refundedOn.set(sessionId, 50_00); // someone refunded $50 from the Stripe dashboard
+    calls.length = 0;
+    await expect(payments.staffCancelDeal(dealId, "staff", "The package was lost in transit.")).rejects.toThrow(/already refunded/);
+    expect(called("refunds.create")).toHaveLength(0);
+    expect(await stage(dealId)).toBe("paid");
+    const issues = await db.select().from(moneyIssue);
+    expect(issues.map((i) => i.key)).toEqual([expect.stringMatching(/^refund-mismatch:/)]);
+  });
+
+  it("won't pay a seller twice when Stripe already has the transfer", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    // An earlier try sent it, then Yabe's database step failed.
+    transfersMade.push({ id: "tr_earlier", transfer_group: dealId, amount: 92_00, metadata: { deal_id: dealId }, reversed: false });
+    calls.length = 0;
+    await payments.confirmReceipt(dealId, "maya");
+    expect(called("transfers.create")).toHaveLength(0);
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(p.transferId).toBe("tr_earlier");
+    expect(await stage(dealId)).toBe("completed");
+  });
+
+  it("after a lost chargeback, staff end the deal without a second refund", async () => {
+    const { dealId, sessionId } = await paidDeal();
+    const cb = { charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}`, amount: 115_00, reason: "fraudulent", status: "needs_response" };
+    await payments.onChargebackOpened(cb as never);
+    await expect(payments.staffCancelDeal(dealId, "staff", "Ending this one after the bank decides.")).rejects.toThrow(/still deciding/);
+    expect(await payments.refundUnshippedDeals(later(10))).toMatchObject({ done: [], failed: [] });
+    await payments.onChargebackClosed({ ...cb, status: "lost" } as never);
+    calls.length = 0;
+    await payments.staffCancelDeal(dealId, "staff", "The bank gave the buyer their money back.");
+    expect(called("refunds.create")).toHaveLength(0);
+    expect(await stage(dealId)).toBe("refunded");
+    const n = nets(await entries(dealId));
+    expect(n["Deals in progress"] ?? 0).toBe(0);
+  });
+
+  it("refuses an entry that doesn't balance, and books each event once", async () => {
+    const b = await books();
+    await expect(
+      db.transaction((tx) => b.book(tx, { key: "x", kind: "other", lines: [{ account: "Stripe balance", debit: 1, credit: 0 }], memo: "bad" })),
+    ).rejects.toThrow(/Unbalanced/);
+    const good = { key: "y", kind: "other", lines: [{ account: "Stripe balance", debit: 5, credit: 0 }, { account: "Suspense (to review)", debit: 0, credit: 5 }], memo: "ok" };
+    expect(await db.transaction((tx) => b.book(tx, good))).toBe(true);
+    expect(await db.transaction((tx) => b.book(tx, good))).toBe(false);
+  });
+
+  it("days follow Texas time, winter and summer", async () => {
+    const b = await books();
+    expect(b.dayStart("2026-12-10").toISOString()).toBe("2026-12-10T06:00:00.000Z");
+    expect(b.dayStart("2026-07-04").toISOString()).toBe("2026-07-04T05:00:00.000Z");
+    expect(b.bookDay(new Date("2026-12-11T05:59:00Z"))).toBe("2026-12-10");
+  });
+});
+
+describe("checking the books against Stripe", () => {
+  const sync = () => import("@/lib/stripe-sync");
+  let n = 0;
+  const bt = (type: string, amount: number, source: string | null, fee = 0, reporting_category = type): FakeBt => ({
+    id: `txn_${++n}`,
+    type,
+    reporting_category,
+    amount,
+    fee,
+    net: amount - fee,
+    currency: "usd",
+    created: Math.floor(Date.now() / 1000) - 60,
+    source,
+    description: null,
+  });
+  const soon = () => new Date(Date.now() + 60 * 60 * 1000);
+  /** Stripe's balance as the sum of its history, plus `before` from earlier days. */
+  const settle = (before = 0) => {
+    stripeAvailable = before + stripeHistory.reduce((s, b) => s + b.net, 0);
+  };
+
+  async function completedSale() {
+    const { dealId, sessionId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    return { dealId, sessionId, p };
+  }
+
+  it("matches every payment and transfer, books Stripe's fees and bank payouts, and adds up", async () => {
+    const { p, sessionId } = await completedSale();
+    stripeHistory.push(bt("charge", p.totalCents, `ch_for_${sessionId}`, 3_65), bt("transfer", -92_00, p.transferId), bt("payout", -5_00, "po_9"), bt("stripe_fee", -2_00, null, 0, "fee"));
+    settle(1_000_00); // money from before the books started
+    const r = await (await sync()).syncStripe(soon());
+    expect(r).toMatchObject({ newIssues: 0, difference: 0 });
+    const kinds = (await db.select().from(moneyEntry)).map((e) => e.kind).sort();
+    expect(kinds).toEqual(["bank_payout", "card_fee", "deal_closed", "opening", "payment", "stripe_fee"]);
+    const [paid] = await db.select().from(payment).where(eq(payment.id, p.id));
+    expect(paid.stripeFeeCents).toBe(3_65);
+    // Running it again books nothing twice.
+    expect(await (await sync()).syncStripe(soon())).toMatchObject({ recorded: 0, newIssues: 0, difference: 0 });
+  });
+
+  it("flags a refund made in the Stripe dashboard, and parks it in Suspense", async () => {
+    const { p, sessionId } = await completedSale();
+    stripeHistory.push(bt("charge", p.totalCents, `ch_for_${sessionId}`, 3_65), bt("transfer", -92_00, p.transferId), bt("refund", -10_00, "re_dashboard"));
+    settle();
+    const r = await (await sync()).syncStripe(soon());
+    expect(r.newIssues).toBe(1);
+    expect(r.difference).toBe(0);
+    const [issue] = await db.select().from(moneyIssue);
+    expect(issue.message).toMatch(/refund was made in Stripe that Yabe didn't make/);
+  });
+
+  it("flags money Yabe recorded that Stripe doesn't show", async () => {
+    const { p, sessionId } = await completedSale();
+    stripeHistory.push(bt("charge", p.totalCents, `ch_for_${sessionId}`, 3_65)); // no transfer in Stripe
+    settle();
+    const r = await (await sync()).syncStripe(soon());
+    const keys = (await db.select().from(moneyIssue)).map((i) => i.key);
+    expect(keys).toContain(`missing:close:${p.dealId}`);
+    expect(r.newIssues).toBeGreaterThan(0);
+  });
+
+  it("a late payment record moves the money out of Suspense once it arrives", async () => {
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    const total = p.totalCents;
+    await (await sync()).syncStripe(new Date()); // the books start
+    stripeHistory.push({ ...bt("charge", total, `ch_for_${p.checkoutSessionId}`, 3_00), created: Math.floor(Date.now() / 1000) + 1 });
+    settle();
+    await (await sync()).syncStripe(soon()); // the webhook hasn't come yet
+    expect((await db.select().from(moneyIssue)).map((i) => i.key)).toEqual([`unmatched:payment:ch_for_${p.checkoutSessionId}`]);
+    await payments.onCheckoutCompleted(p.checkoutSessionId);
+    const [issue] = await db.select().from(moneyIssue);
+    expect(issue.resolvedAt).not.toBeNull();
+    const all = await db.select().from(moneyEntry);
+    const suspense = all.flatMap((e) => e.lines).reduce((s, l) => (l.account === "Suspense (to review)" ? s + l.debit - l.credit : s), 0);
+    expect(suspense).toBe(0);
+  });
+
+  it("sends Yabe only its own share to the bank, never what open deals hold", async () => {
+    const { dealId } = await paidDeal();
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    stripeAvailable = 500_00;
+    stripePending = 0;
+    const r = await (await sync()).payYabeShare(new Date());
+    expect(r.paid).toBe(500_00 - p.totalCents - 100_00);
+    expect(called("payouts.create")[0].args[0]).toMatchObject({ amount: 500_00 - p.totalCents - 100_00, currency: "usd" });
+
+    calls.length = 0;
+    stripeAvailable = p.totalCents; // only the deal's money
+    expect((await (await sync()).payYabeShare(new Date())).paid).toBe(0);
+    expect(called("payouts.create")).toHaveLength(0);
+  });
+
+  it("won't pay out at all while Stripe sweeps the whole balance automatically", async () => {
+    payoutInterval = "daily";
+    stripeAvailable = 500_00;
+    expect((await (await sync()).payYabeShare(new Date())).paid).toBe(0);
+    expect(called("payouts.create")).toHaveLength(0);
+    expect((await db.select().from(moneyIssue))[0].message).toMatch(/set payouts to manual/);
+  });
+});
+
+describe("the Stripe webhook", () => {
+  const post = async (event: object, sig = "good") => {
+    const { POST } = await import("@/app/api/stripe/webhook/route");
+    return POST(new Request("https://yabe.test/api/stripe/webhook", { method: "POST", body: JSON.stringify(event), headers: { "stripe-signature": sig } }));
+  };
+
+  it("refuses unsigned messages, handles each event once, and logs it", async () => {
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_test";
+    try {
+      const { dealId } = await confirmedDeal();
+      await payments.startCheckout(dealId, "maya", "https://yabe.test");
+      const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+      const event = { id: "evt_1", type: "checkout.session.completed", data: { object: { id: p.checkoutSessionId } } };
+      expect((await post(event, "forged")).status).toBe(400);
+      expect((await post(event)).status).toBe(200);
+      calls.length = 0;
+      expect(await (await post(event)).json()).toMatchObject({ duplicate: true });
+      expect(called("sessions.retrieve")).toHaveLength(0);
+      const [logged] = await db.select().from(stripeEvent);
+      expect(logged).toMatchObject({ id: "evt_1", attempts: 2 });
+      expect(logged.processedAt).not.toBeNull();
+    } finally {
+      delete process.env.STRIPE_WEBHOOK_SECRET;
+    }
+  });
+});
+
+describe("the Money report", () => {
+  it("builds one balanced Business Central entry per day, and a safe spreadsheet", async () => {
+    const report = await import("@/lib/money-report");
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    const { bookDay } = await import("@/lib/books");
+    const today = bookDay(new Date());
+    const r = await report.moneyReport({ from: today, to: today });
+    expect(r.journals).toHaveLength(1);
+    const j = r.journals[0];
+    expect(j.lines.reduce((s, l) => s + l.debit, 0)).toBe(j.lines.reduce((s, l) => s + l.credit, 0));
+    expect(j.lines.find((l) => l.account === "Deals in progress")).toBeUndefined(); // in and out the same day
+    expect(r.totalIncome).toBeGreaterThan(8_00);
+    const csv = report.journalCsv(r.journals);
+    expect(csv.split("\r\n")[0]).toBe('"Posting Date","Document No.","Account Type","Account No.","Account Name","Description","Debit Amount","Credit Amount"');
+    expect(csv).toContain(`"YABE-${today.replaceAll("-", "")}"`);
+    const detail = report.detailCsv([{ occurredAt: new Date(), kind: "other", dealId: null, stripeId: null, memo: "=HYPERLINK(\"x\")", lines: [{ account: "Stripe balance", debit: 1, credit: 0 }] }]);
+    expect(detail).toContain(`"'=HYPERLINK(""x"")"`);
+    expect(report.parseRange("2026-12-09", "2026-12-01")).toEqual({ from: "2026-12-09", to: "2026-12-09" });
+    expect(report.parseRange("nope", null).from).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("is staff only, and staff downloads are logged", async () => {
+    const admin = await import("@/lib/admin");
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce(null);
+    const { GET } = await import("@/app/admin/money/csv/route");
+    expect((await GET(new Request("https://yabe.test/admin/money/csv"))).status).toBe(404);
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff" } as never);
+    const res = await GET(new Request("https://yabe.test/admin/money/csv?kind=journal"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/text\/csv/);
+    const [log] = await db.select().from(staffAction);
+    expect(log).toMatchObject({ staffId: "staff", action: "Downloaded the Business Central journal" });
   });
 });

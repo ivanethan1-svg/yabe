@@ -21,6 +21,9 @@ export default async function AdminPage() {
           </p>
         </div>
       </div>
+      <p style={{ marginBottom: 16 }}>
+        <Link className="btn ghost" href="/admin/money">Money: daily books, Stripe checks, staff activity</Link>
+      </p>
       <form action="/admin/search" className="f" style={{ display: "flex", gap: 8, marginBottom: 24 }}>
         <input name="q" placeholder="Member name or email, deal or listing id, or item title" aria-label="Search" style={{ flex: 1 }} />
         <button className="btn">Search</button>
@@ -38,6 +41,7 @@ export default async function AdminPage() {
                 <div className="who">
                   {STAGE_LABEL[a.stage]}
                   {a.chargeback === "open" && " · chargeback open"}
+                  {a.chargeback === "lost" && " · chargeback lost: end the deal (no refund is sent)"}
                   {a.lostFlaggedAt && a.stage === "shipped" && " · in transit too long, may be lost"}
                   {a.payoutFailures > 0 && a.stage === "delivered" && ` · payout failed ${a.payoutFailures}×`}
                 </div>

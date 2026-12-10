@@ -33,6 +33,7 @@ import {
   disputeDeadline,
   shipDeadline,
 } from "./deal-rules";
+import { bookDealClosed, bookPayment, bookRefund, raiseIssue } from "./books";
 import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
 import {
@@ -291,6 +292,10 @@ export async function onCheckoutCompleted(sessionId: string) {
           updatedAt: now,
         })
         .where(eq(payment.id, p.id));
+      if (chargeId) {
+        await bookPayment(tx, { dealId: d.id, chargeId, totalCents: charged, taxCents });
+        await bookRefund(tx, { dealId: d.id, refundId: refund.id, amountCents: charged, taxCents, why: "paid twice or wrong amount" });
+      }
       return;
     }
 
@@ -325,6 +330,8 @@ export async function onCheckoutCompleted(sessionId: string) {
           }
         : null;
     await tx.update(deal).set({ stage: "paid", paidAt: now, shipTo, updatedAt: now }).where(eq(deal.id, d.id));
+    if (chargeId) await bookPayment(tx, { dealId: d.id, chargeId, totalCents: charged, taxCents });
+    else await raiseIssue(tx, `nocharge:${p.id}`, "Stripe reported a paid checkout without a charge, so it isn't in the books.", { dealId: d.id, stripeId: pi.id });
     const buyer = await nameOf(tx, d.buyerId);
     await note(
       tx,
@@ -594,7 +601,17 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
   const amount = earned - owedFees;
   const now = new Date();
   let transferId: string | null = null;
-  if (amount > 0) {
+  // A transfer for this deal that went through but wasn't saved (the database step
+  // failed after Stripe's) must never be sent a second time.
+  const earlier = amount > 0 ? await existingTransfer(d.id) : null;
+  if (earlier && earlier.amount !== amount) {
+    const msg = `Stripe already has a ${formatMoney(earlier.amount)} transfer for this deal that Yabe didn't record, and now it would send ${formatMoney(amount)}. Yabe stopped so the seller isn't paid twice.`;
+    await raiseIssue(db, `transfer-mismatch:${d.id}`, msg, { dealId: d.id, stripeId: earlier.id });
+    throw new DealError(msg);
+  }
+  if (earlier) {
+    transferId = earlier.id;
+  } else if (amount > 0) {
     const transfer = await getStripe().transfers.create(
       {
         amount,
@@ -612,6 +629,12 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
     .update(payment)
     .set({ transferId, payoutCents: amount, sellerFeeCents: sellerFee(d.priceCents - refundedCents), updatedAt: now })
     .where(eq(payment.id, p.id));
+  await bookDealClosed(
+    tx,
+    d.id,
+    { transferId, transferCents: amount, sellerFeeCents: sellerFee(d.priceCents - refundedCents), cancellationFeesCents: owedFees },
+    `Seller paid ${formatMoney(amount)}`,
+  );
   await tx.update(deal).set({ stage: "completed", completedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "sold", updatedAt: now }).where(eq(listing.id, d.listingId));
   const feeNote = owedFees ? ` (${formatMoney(owedFees)} went to cancellation fees owed from earlier deals)` : "";
@@ -630,6 +653,12 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
       ? `${why} Yabe sent ${formatMoney(amount)} (${parts}) to your payout account. Stripe usually moves it to your bank within a few business days.`
       : `${why} This sale's ${formatMoney(earned)} went to cancellation fees you owed from earlier deals, so nothing was sent this time.`,
   );
+}
+
+/** A transfer Stripe already made for this deal, if any. */
+async function existingTransfer(dealId: string) {
+  const list = await getStripe().transfers.list({ transfer_group: dealId, limit: 10 });
+  return list.data.find((t) => t.metadata?.deal_id === dealId && !t.reversed) ?? null;
 }
 
 /**
@@ -733,6 +762,8 @@ async function refundBuyer(tx: Tx, dealId: string, idempotencyKey: string, cents
   if (!p?.paymentIntentId) throw new Error(`Deal ${dealId} has no payment to refund.`);
   if (p.transferId) throw new DealError("The seller was already paid, so this can't be refunded here.");
   const amount = cents ?? p.totalCents - p.refundedCents;
+  if (amount <= 0 || amount > p.totalCents - p.refundedCents) throw new Error(`Refund of ${amount} on deal ${dealId} is more than is left.`);
+  await checkNothingRefundedElsewhere(p);
   const refund = await getStripe().refunds.create(
     { payment_intent: p.paymentIntentId, ...(cents !== undefined ? { amount } : {}), metadata: { deal_id: dealId, reason } },
     { idempotencyKey: `${idempotencyKey}-${p.id}` },
@@ -753,7 +784,24 @@ async function refundBuyer(tx: Tx, dealId: string, idempotencyKey: string, cents
       updatedAt: new Date(),
     })
     .where(eq(payment.id, p.id));
+  await bookRefund(tx, { dealId, refundId: refund.id, amountCents: amount, taxCents: taxBack, why: reason });
   return { p, amount };
+}
+
+/**
+ * Before giving money back, make sure Stripe agrees with Yabe about what was
+ * already refunded. If someone refunded in the Stripe dashboard, or an earlier
+ * refund went through but wasn't saved, refunding again could pay the buyer twice.
+ */
+async function checkNothingRefundedElsewhere(p: typeof payment.$inferSelect) {
+  if (!p.chargeId) return;
+  const charge = await getStripe().charges.retrieve(p.chargeId);
+  if (charge.amount_refunded === p.refundedCents) return;
+  const msg =
+    `Stripe shows ${formatMoney(charge.amount_refunded)} already refunded on this payment, but Yabe's records show ${formatMoney(p.refundedCents)}. ` +
+    "Yabe stopped before refunding again. Check the payment in Stripe, then settle the deal by hand.";
+  await raiseIssue(db, `refund-mismatch:${p.id}`, msg, { dealId: p.dealId, stripeId: p.chargeId });
+  throw new DealError(msg);
 }
 
 /** The buyer says it's as described: pay the seller now. */
@@ -815,6 +863,7 @@ async function refundUnshipped(tx: Tx, d: typeof deal.$inferSelect, why: string,
     .where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "open", updatedAt: now }).where(eq(listing.id, d.listingId));
   await note(tx, d.id, `${why} ${formatMoney(p.totalCents)} was refunded and the listing is open again.`);
+  await bookDealClosed(tx, d.id, {}, "Refunded: not shipped in time");
   const fee = await chargeSellerAtFault(tx, d, "Didn't ship in time");
   await emailDealParty(
     tx,
@@ -878,6 +927,7 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
     } else if (decision.kind === "buyer") {
       const { p } = await refundBuyer(tx, d.id, "dispute-refund", undefined, "dispute");
       await tx.update(deal).set({ stage: "refunded", updatedAt: now }).where(eq(deal.id, d.id));
+      await bookDealClosed(tx, d.id, {}, "Refunded after a problem report");
       // The buyer can post a new listing if they still want one.
       await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
       await note(tx, d.id, `Yabe reviewed the problem and refunded ${buyer} ${formatMoney(p.totalCents)}: ${explanation}`);
@@ -1042,6 +1092,7 @@ export async function finishReturn(dealId: string) {
     if (owed > 0) await refundBuyer(tx, d.id, "return-refund", owed, "return");
     const now = new Date();
     await tx.update(deal).set({ stage: "refunded", updatedAt: now }).where(eq(deal.id, d.id));
+    await bookDealClosed(tx, d.id, {}, buyerAtFault ? "Returned (buyer's side): refund less shipping and fees" : "Returned: full refund");
     await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
     const buyer = await nameOf(tx, d.buyerId);
     await note(
@@ -1095,7 +1146,14 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
     let kept = 0;
     let fee = 0;
     const paid = d.stage !== "talking" && d.stage !== "confirmed";
-    if (paid) {
+    if (paid && d.chargeback === "open") {
+      throw new DealError("The buyer's bank is still deciding a chargeback on this payment. Wait for its decision, then end the deal.");
+    }
+    // A lost chargeback already gave the buyer their money back through their bank.
+    const chargebackLost = paid && d.chargeback === "lost";
+    if (chargebackLost) {
+      await bookDealClosed(tx, d.id, { chargebackLost: true }, "Ended after a lost chargeback");
+    } else if (paid) {
       const [p] = await tx
         .select()
         .from(payment)
@@ -1107,8 +1165,9 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
       } else {
         refunded = (await refundBuyer(tx, d.id, "staff-refund", undefined, "staff")).amount;
       }
-      if (fault === "seller") fee = await chargeSellerAtFault(tx, d, "Deal ended by staff: seller at fault");
+      await bookDealClosed(tx, d.id, {}, `Ended by staff (${fault === "none" ? "no fault" : `${fault}'s side`})`);
     }
+    if (paid && fault === "seller") fee = await chargeSellerAtFault(tx, d, "Deal ended by staff: seller at fault");
     await tx
       .update(deal)
       .set({ stage: paid ? "refunded" : "cancelled", cancelledById: staffId, cancelledAt: now, counterCents: null, updatedAt: now })
@@ -1120,6 +1179,8 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
       .where(and(eq(dispute.dealId, d.id), eq(dispute.status, "open")));
     const what = !paid
       ? "Nothing was charged."
+      : chargebackLost
+        ? "The buyer's bank already returned their money in a chargeback."
       : `The buyer was refunded ${formatMoney(refunded)}.` +
         (kept ? ` Yabe kept ${formatMoney(kept)} for shipping and buyer protection, since the deal ended on the buyer's side.` : "");
     await note(tx, d.id, `Yabe staff ended this deal: ${explanation} ${what}`);
@@ -1240,6 +1301,7 @@ export async function refundUnshippedDeals(now = new Date()) {
   return eachDeal(due.map((r) => r.id), "Unshipped refund", async (tx, id) => {
     const { d } = await lockDeal(tx, id, null);
     if (!autoRefundUnshippedDue(d, now)) return false;
+    if (d.chargeback === "open" || d.chargeback === "lost") return false; // staff decide (it's on their list)
     await refundUnshipped(
       tx,
       d,

@@ -206,6 +206,8 @@ export async function needsAttention() {
     .where(
       or(
         eq(deal.chargeback, "open"),
+        // Lost chargeback on a deal that's still open: staff end it (no second refund).
+        and(eq(deal.chargeback, "lost"), inArray(deal.stage, ["paid", "shipped", "delivered", "disputed", "returning"])),
         and(isNotNull(deal.lostFlaggedAt), eq(deal.stage, "shipped")),
         and(sql`${deal.payoutFailures} > 0`, eq(deal.stage, "delivered")),
       ),
