@@ -26,7 +26,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 }
 
 /** Carrier names as Shippo writes them, and back. */
-export const SHIPPO_CARRIER: Record<string, string> = { USPS: "usps", UPS: "ups", FedEx: "fedex", DHL: "dhl_express" };
+const SHIPPO_CARRIER: Record<string, string> = { USPS: "usps", UPS: "ups", FedEx: "fedex", DHL: "dhl_express" };
 const CARRIER_NAME: Record<string, string> = Object.fromEntries(
   Object.entries(SHIPPO_CARRIER).map(([name, token]) => [token, name]),
 );

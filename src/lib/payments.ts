@@ -101,7 +101,7 @@ export async function payoutSetupLink(userId: string, origin: string) {
 }
 
 /** Whether Stripe lets Yabe send transfers to this account yet. */
-export async function accountCanReceive(accountId: string) {
+async function accountCanReceive(accountId: string) {
   const a = await getStripe().v2.core.accounts.retrieve(accountId, { include: ["configuration.recipient"] });
   return a.configuration?.recipient?.capabilities?.stripe_balance?.stripe_transfers?.status === "active";
 }

@@ -11,9 +11,11 @@ Build spec: https://claude.ai/artifact/8FAvKJhwhoQPNAaeA1qWQT
 | Stage | Status |
 | --- | --- |
 | 1. Accounts and wanted listings | Done |
-| 2. Chat and photos | Done |
-| 3. Stripe test-mode payments and holds | Done |
-| 4. Shipping labels and tracking | Done |
+| 2. Chat, photos and seller counter-offers | Done |
+| 3. Stripe test-mode payments and holds | Done, tested against real Stripe test mode (payment, refund, seller sign-up, payout) |
+| 4. Shipping labels and tracking | Done, tested against stand-ins only (needs a Shippo test key) |
+
+Not built yet: an admin page for disputes, emails, terms and privacy pages.
 
 The marketplace rules (categories, fees, $500 threshold, pickup-only categories) live in `src/lib/rules.ts`.
 
@@ -21,6 +23,18 @@ The marketplace rules (categories, fees, $500 threshold, pickup-only categories)
 
 Next.js 16 (App Router, TypeScript), Tailwind CSS, Postgres with Drizzle ORM, Better Auth for accounts, Vitest for tests.
 Money is stored in whole cents.
+
+## Pages
+
+| Page | What it's for |
+| --- | --- |
+| `/` | The wanted board, filterable by category |
+| `/post` | Post what you want |
+| `/listings/[id]` | A wanted listing; sellers accept it here |
+| `/my-listings` | Your wanted listings |
+| `/deals`, `/deals/[id]` | Your deals, and a deal's chat, steps and actions |
+| `/payouts` | Seller payout setup (Stripe) |
+| `/sellers/[id]` | A seller's public page, also sent to Stripe as the seller's website |
 
 ## Run it on your computer
 
@@ -39,7 +53,8 @@ Yabe uses Stripe Connect (Accounts v2 "recipient" accounts with the Express dash
 transfers". Before sellers can sign up for payouts, finish the Connect platform profile in the Stripe dashboard
 (Settings > Connect > Platform profile).
 
-1. Sellers set up payouts once on the Payouts page (Stripe-hosted onboarding).
+1. Sellers set up payouts once on the Payouts page (Stripe-hosted onboarding). Yabe fills in a product description
+   and, on a public https site, the seller's `/sellers/[id]` page as their website, so Stripe doesn't ask for one.
 2. When both sides confirm, the buyer pays on Stripe Checkout. The money sits in Yabe's Stripe balance.
 3. When the buyer confirms it's as described, or 3 days after delivery with no problem reported, Yabe transfers the
    price minus the 8% fee to the seller. A daily job (`/api/cron/payouts`, see `vercel.json`) handles the 3-day case.
@@ -54,6 +69,9 @@ To try it locally:
    secret it prints in `STRIPE_WEBHOOK_SECRET`.
 3. Pay with Stripe's test card `4242 4242 4242 4242`, any future date and any CVC.
 
+In a cloud sandbox whose outbound traffic goes through a proxy, run Node with `NODE_USE_ENV_PROXY=1` so Stripe calls
+use it.
+
 The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMENTS=true`.
 
 ## Shipping (Shippo test mode)
@@ -65,7 +83,14 @@ The app refuses to start payments with a live key unless `YABE_ALLOW_LIVE_PAYMEN
   Shippo, with signature confirmation over $500. The seller can still choose to ship with their own label.
 - Shippo's `track_updated` webhook marks delivery, which starts the 3-day problem window. Yabe re-reads the status
   from Shippo rather than trusting the webhook body.
+- To turn it on, put a `shippo_test_` key in `SHIPPO_API_KEY` and register
+  `https://<site>/api/shippo/webhook?token=<SHIPPO_WEBHOOK_TOKEN>` for `track_updated` in Shippo. Without a key,
+  sellers type in their own tracking number.
 - Furniture is local pickup only: the seller's ZIP must share its first three digits with the buyer's.
+
+## Settings
+
+Every setting is listed with an explanation in `.env.example`. Keys go in the hosting settings, never in the code.
 
 ## Tests
 
