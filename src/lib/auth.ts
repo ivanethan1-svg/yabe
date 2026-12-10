@@ -79,6 +79,12 @@ export const auth = betterAuth({
     "/request-password-reset",
     "/reset-password",
     "/send-verification-email",
+    // Display names are set at sign-up and only Yabe staff change them, so
+    // nobody can rename themselves "Yabe Support" mid-chat. Email changes and
+    // self-deletion go through staff too (money and deals hang on accounts).
+    "/update-user",
+    "/change-email",
+    "/delete-user",
   ],
   // nextCookies lets server actions set the sign-in cookie. Keep it last.
   plugins: [nextCookies()],

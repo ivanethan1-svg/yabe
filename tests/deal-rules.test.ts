@@ -51,11 +51,12 @@ describe("deal rules", () => {
     expect(completesConfirm({ ...talking, buyerConfirmed: true }, "seller")).toBe(true);
   });
 
-  it("allows undo and backing out only before both confirm", () => {
+  it("allows undo before both confirm, and backing out until the buyer pays", () => {
     expect(canUndoConfirm(talking, "buyer").ok).toBe(false);
     expect(canUndoConfirm({ ...talking, buyerConfirmed: true }, "buyer").ok).toBe(true);
     expect(canBackOut(talking).ok).toBe(true);
-    expect(canBackOut({ ...talking, stage: "confirmed" }).ok).toBe(false);
+    expect(canBackOut({ ...talking, stage: "confirmed" }).ok).toBe(true);
+    expect(canBackOut({ ...talking, stage: "paid" }).ok).toBe(false);
   });
 
   it("builds the step tracker", () => {

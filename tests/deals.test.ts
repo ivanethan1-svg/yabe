@@ -86,8 +86,15 @@ describe("deals", () => {
     expect(await confirmDeal(dealId, "jordan")).toEqual({ bothConfirmed: true });
     const d = await getDealForUser(dealId, "maya");
     expect(d?.stage).toBe("confirmed");
-    await expect(backOut(dealId, "maya")).rejects.toThrow(DealError);
     await expect(undoConfirm(dealId, "jordan")).rejects.toThrow(DealError);
+    // Until the buyer pays, either side can still back out.
+    await backOut(dealId, "jordan");
+    expect((await getDealForUser(dealId, "maya"))?.stage).toBe("cancelled");
+  });
+
+  it("caps a seller at 10 deals going at once", async () => {
+    for (let i = 0; i < 10; i++) await acceptListing(await createListing("maya", base), "jordan", "10001");
+    await expect(acceptListing(await createListing("maya", base), "jordan", "10001")).rejects.toThrow(/10 deals/);
   });
 
   it("the seller must set up payouts before confirming", async () => {

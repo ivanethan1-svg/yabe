@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/admin";
+import { removeListing, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember } from "@/lib/admin";
 import { auth } from "@/lib/auth";
 import { emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
@@ -22,7 +22,9 @@ import {
   reportProblem,
   resolveDispute,
   skipDisputeWindow,
+  staffCancelDeal,
   startCheckout,
+  type DisputeDecision,
 } from "@/lib/payments";
 import {
   acceptListing,
@@ -93,6 +95,9 @@ export async function signIn(_prev: FormState, form: FormData): Promise<FormStat
   const okEmail = await allowAttempt(`sign-in:email:${email.trim().toLowerCase()}`, 5, 15 * 60);
   const okIp = await allowAttempt(`sign-in:ip:${await clientIp()}`, 20, 15 * 60);
   if (!okEmail || !okIp) return { error: TOO_MANY, values: formValues(form) };
+  if (await suspendedEmail(email)) {
+    return { error: "This account is suspended. Email Yabe support if you think that's a mistake.", values: formValues(form) };
+  }
   try {
     const callbackURL = `/verified?next=${encodeURIComponent(safeNext(form.get("next")))}`;
     await auth.api.signInEmail({ body: { email, password, callbackURL }, headers: await headers() });
@@ -351,25 +356,96 @@ export async function testSkipWindowAction(_prev: FormState, form: FormData) {
 // Yabe staff
 // ---------------------------------------------------------------------------
 
-export async function resolveDisputeAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const dealId = String(form.get("dealId") ?? "");
-  const me = await requireAdmin(`/admin/disputes/${dealId}`);
-  const decision = form.get("decision");
+function staffExplanation(form: FormData): string | FormState {
   const explanation = String(form.get("explanation") ?? "").trim();
-  if (decision !== "seller" && decision !== "buyer") return { error: "Choose who wins.", values: formValues(form) };
   if (explanation.length < 10) {
     return { error: "Explain the decision in a sentence or two. Both sides see it.", values: formValues(form) };
   }
   if (explanation.length > 1000) return { error: "Keep it under 1,000 characters.", values: formValues(form) };
+  return explanation;
+}
+
+function parseDecision(form: FormData): DisputeDecision | string {
+  switch (form.get("decision")) {
+    case "seller":
+      return { kind: "seller" };
+    case "buyer":
+      return { kind: "buyer" };
+    case "partial": {
+      const dollars = Number(String(form.get("refund") ?? "").replace(/[$,\s]/g, ""));
+      if (!Number.isFinite(dollars) || dollars <= 0) return "Enter how much to refund.";
+      return { kind: "partial", refundCents: Math.round(dollars * 100) };
+    }
+    case "return": {
+      const paidBy = form.get("returnPaidBy");
+      if (paidBy !== "buyer" && paidBy !== "seller") return "Choose who pays for the return label.";
+      return { kind: "return", returnPaidBy: paidBy };
+    }
+    default:
+      return "Choose a decision.";
+  }
+}
+
+async function staffStep(form: FormData, returnTo: string, run: (staffId: string) => Promise<unknown>, paths: string[]): Promise<FormState> {
+  const me = await requireAdmin(returnTo);
   try {
-    await resolveDispute(dealId, me.id, decision, explanation);
+    await run(me.id);
   } catch (e) {
     if (e instanceof DealError) return { error: e.message, values: formValues(form) };
     throw e;
   }
   flushEmailsSoon();
-  revalidatePath("/admin");
-  revalidatePath(`/admin/disputes/${dealId}`);
-  revalidatePath(`/deals/${dealId}`);
+  for (const p of paths) revalidatePath(p);
   return {};
+}
+
+export async function resolveDisputeAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  await requireAdmin(`/admin/deals/${dealId}`);
+  const decision = parseDecision(form);
+  if (typeof decision === "string") return { error: decision, values: formValues(form) };
+  const explanation = staffExplanation(form);
+  if (typeof explanation !== "string") return explanation;
+  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => resolveDispute(dealId, staffId, decision, explanation), [
+    "/admin",
+    `/admin/deals/${dealId}`,
+    `/deals/${dealId}`,
+  ]);
+}
+
+export async function staffCancelDealAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  await requireAdmin(`/admin/deals/${dealId}`);
+  const explanation = staffExplanation(form);
+  if (typeof explanation !== "string") return explanation;
+  return staffStep(form, `/admin/deals/${dealId}`, (staffId) => staffCancelDeal(dealId, staffId, explanation), [
+    "/admin",
+    `/admin/deals/${dealId}`,
+    `/deals/${dealId}`,
+    "/",
+  ]);
+}
+
+export async function suspendMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const id = String(form.get("memberId") ?? "");
+  return staffStep(form, `/admin/members/${id}`, (staffId) => suspendMember(staffId, id), [`/admin/members/${id}`, "/"]);
+}
+
+export async function unsuspendMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const id = String(form.get("memberId") ?? "");
+  return staffStep(form, `/admin/members/${id}`, () => unsuspendMember(id), [`/admin/members/${id}`]);
+}
+
+export async function renameMemberAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const id = String(form.get("memberId") ?? "");
+  return staffStep(form, `/admin/members/${id}`, () => renameMember(id, String(form.get("name") ?? "")), [`/admin/members/${id}`]);
+}
+
+export async function removeListingAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const id = String(form.get("listingId") ?? "");
+  const reason = String(form.get("reason") ?? "").trim();
+  if (reason.length < 10 || reason.length > 1000) {
+    return { error: "Tell the buyer why in a sentence or two (they get it by email).", values: formValues(form) };
+  }
+  return staffStep(form, `/listings/${id}`, () => removeListing(id, reason), [`/listings/${id}`, "/"]);
 }

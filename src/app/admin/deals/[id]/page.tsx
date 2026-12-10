@@ -1,0 +1,185 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { staffCancelDealAction } from "@/app/actions";
+import { chatOpenToStaff, getDealCase, requireAdmin } from "@/lib/admin";
+import { STAGE_LABEL } from "@/lib/deal-rules";
+import { getMessages } from "@/lib/deals";
+import { formatMoney, sellerPayout } from "@/lib/money";
+import { isHighValue, isPickupOnly } from "@/lib/rules";
+import { StaffForm } from "../../staff-form";
+import { ResolveForm } from "./resolve-form";
+
+export const metadata = { title: "Staff: deal" };
+
+const when = (d: Date | null) =>
+  d ? d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "–";
+
+const DECISION: Record<string, string> = {
+  seller: "seller paid",
+  buyer: "buyer refunded in full",
+  partial: "partial refund",
+  return: "return, then refund",
+};
+
+export default async function StaffDealPage({ params }: PageProps<"/admin/deals/[id]">) {
+  const { id } = await params;
+  const me = await requireAdmin(`/admin/deals/${id}`);
+  const c = await getDealCase(id);
+  if (!c) notFound();
+  const d = c.deal;
+  const showChat = await chatOpenToStaff(d.id);
+  const messages = showChat ? await getMessages(d.id) : [];
+  const open = c.disputes.find((x) => x.status === "open");
+  const paid = c.payments.find((p) => p.status === "succeeded") ?? c.payments[0];
+  const pickup = isPickupOnly(c.category);
+  const finished = d.stage === "completed" || d.stage === "cancelled" || d.stage === "refunded";
+  const party = me.id === d.buyerId || me.id === d.sellerId;
+  const name = (senderId: string | null) =>
+    senderId === null ? "Yabe" : senderId === d.buyerId ? `${c.buyerName} (buyer)` : `${c.sellerName} (seller)`;
+
+  return (
+    <>
+      <Link href="/admin" className="who">← Staff home</Link>
+      <div className="head" style={{ marginTop: 8 }}>
+        <div>
+          <h1>{c.title}</h1>
+          <p className="sub">
+            {c.category} · {c.condition} · {formatMoney(d.priceCents)} · now: <b>{STAGE_LABEL[d.stage]}</b>
+            {d.chargeback && <> · chargeback: <b>{d.chargeback}</b></>}
+            {d.lostFlaggedAt && d.stage === "shipped" && <> · <b>possibly lost</b> (flagged {when(d.lostFlaggedAt)})</>}
+            {d.payoutFailures > 0 && <> · payout failed {d.payoutFailures}×</>}
+          </p>
+        </div>
+      </div>
+      <div className="case">
+        <section>
+          <h2 style={{ marginBottom: 10 }}>Chat and photos</h2>
+          {showChat ? (
+            <div className="log">
+              {messages.map((m) => (
+                <div key={m.id} className={`m${m.senderId === null ? " sys" : ""}`}>
+                  <small>{name(m.senderId)} · {when(m.createdAt)}</small>
+                  {m.body && <div style={{ whiteSpace: "pre-wrap" }}>{m.body}</div>}
+                  {m.hasPhoto && (
+                    <a href={`/api/photos/${m.id}`} target="_blank" rel="noreferrer">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={`/api/photos/${m.id}`} alt={`Photo from ${name(m.senderId)}`} />
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="note">
+              The chat stays private unless the buyer reports a problem or their bank disputes the charge. The facts on
+              the right are enough to end a stuck deal.
+            </p>
+          )}
+        </section>
+        <aside style={{ display: "grid", gap: 16 }}>
+          {c.disputes.map((x) => (
+            <div key={x.id} className="panel">
+              <b>{x.status === "open" ? "Problem reported" : `Settled: ${DECISION[x.decision ?? ""] ?? x.decision}`}</b>
+              <p className="note">&ldquo;{x.reason}&rdquo;</p>
+              <small className="who">Reported {when(x.createdAt)}{x.resolvedAt && ` · settled ${when(x.resolvedAt)}`}</small>
+              {x.refundCents !== null && <small className="who">Refunded {formatMoney(x.refundCents)}</small>}
+              {x.returnPaidBy && <small className="who">Return label paid by {x.returnPaidBy === "buyer" ? "the buyer" : "Yabe (seller at fault)"}</small>}
+              {x.outcome && <p className="note"><b>Staff note:</b> {x.outcome}</p>}
+            </div>
+          ))}
+
+          <div className="panel">
+            <b>People</b>
+            <div className="sum">
+              <span>Buyer</span><span><Link href={`/admin/members/${d.buyerId}`}>{c.buyerName}</Link> · {c.buyerEmail}</span>
+              <span>Seller</span><span><Link href={`/admin/members/${d.sellerId}`}>{c.sellerName}</Link> · {c.sellerEmail}</span>
+            </div>
+          </div>
+
+          <div className="panel">
+            <b>Money</b>
+            {paid ? (
+              <div className="sum">
+                <span>Item</span><span>{formatMoney(paid.itemCents)}</span>
+                <span>Shipping</span><span>{formatMoney(paid.shippingCents)}</span>
+                <span>Buyer protection</span><span>{formatMoney(paid.protectionCents)}</span>
+                <span className="t">Buyer paid</span><span className="t">{formatMoney(paid.totalCents)}</span>
+                {paid.refundedCents > 0 && <><span>Refunded</span><span>{formatMoney(paid.refundedCents)}</span></>}
+                <span>Seller {paid.transferId ? "got" : "would get"}</span>
+                <span>{formatMoney(paid.payoutCents ?? sellerPayout(d.priceCents))}</span>
+                <span>Status</span>
+                <span>{paid.status === "refunded" ? "Refunded" : paid.transferId ? "Paid to seller" : "Held by Yabe"}</span>
+              </div>
+            ) : (
+              <p className="note">Not paid yet.</p>
+            )}
+          </div>
+
+          <div className="panel">
+            <b>{pickup ? "Local pickup" : "Shipping"}</b>
+            <div className="sum">
+              <span>Confirmed</span><span>{when(d.confirmedAt)}</span>
+              <span>Paid</span><span>{when(d.paidAt)}</span>
+              <span>{pickup ? "Handed over" : "Shipped"}</span><span>{when(d.shippedAt)}</span>
+              <span>Delivered</span><span>{when(d.deliveredAt)}</span>
+            </div>
+            {c.shipments.map((s) => (
+              <p key={s.id} className="note">
+                {s.isReturn ? "Return: " : ""}
+                {s.carrier} {s.service ?? ""} · {s.trackingUrl ? <a href={s.trackingUrl} target="_blank" rel="noreferrer">{s.trackingNumber}</a> : s.trackingNumber}
+                {" · "}{s.trackingStatus ?? "no status yet"}
+                {s.shippoTransactionId ? " · Yabe label" : " · seller's own label"}
+                {s.labelCostCents !== null && ` · ${formatMoney(s.labelCostCents)}`}
+                {s.signatureRequired && " · signature required"}
+              </p>
+            ))}
+            {d.shipTo && (
+              <small className="who">
+                To: {d.shipTo.name}, {d.shipTo.street1}{d.shipTo.street2 ? `, ${d.shipTo.street2}` : ""}, {d.shipTo.city}, {d.shipTo.state} {d.shipTo.zip}
+              </small>
+            )}
+            {isHighValue(d.priceCents) && <small className="who">Over $500: seller had to send a photo before confirming.</small>}
+          </div>
+
+          {party && !finished && (
+            <p className="note">You&apos;re the buyer or seller on this deal, so another staff member has to act on it.</p>
+          )}
+
+          {!party && open && d.stage === "disputed" && paid && (
+            <div className="panel">
+              <ResolveForm
+                dealId={d.id}
+                payout={formatMoney(sellerPayout(d.priceCents))}
+                refund={formatMoney(paid.totalCents)}
+                price={formatMoney(d.priceCents)}
+                sellerName={c.sellerName}
+                buyerName={c.buyerName}
+                canReturn={!pickup}
+              />
+            </div>
+          )}
+
+          {!party && !finished && (
+            <div className="panel">
+              <b>End this deal</b>
+              <p className="note">
+                {d.stage === "talking" || d.stage === "confirmed"
+                  ? "Cancels it. Nothing has been charged."
+                  : `Refunds the buyer everything they paid${paid ? ` (${formatMoney(paid.totalCents - paid.refundedCents)})` : ""}. The seller isn't paid.`}{" "}
+                The listing comes down. Use this for lost packages, scams, or anything else that can&apos;t finish.
+              </p>
+              <StaffForm
+                action={staffCancelDealAction}
+                fields={{ dealId: d.id }}
+                text={{ name: "explanation", label: "Explanation (both sides see this)" }}
+                label="End the deal"
+                danger
+                confirmText="End this deal and refund the buyer if they paid? This can't be undone."
+              />
+            </div>
+          )}
+        </aside>
+      </div>
+    </>
+  );
+}

@@ -38,6 +38,8 @@ export const user = pgTable("user", {
   payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
   /** Where this person ships from as a seller. Saved the first time they buy a label. */
   shipFrom: jsonb("ship_from").$type<Address>(),
+  /** Set by Yabe staff. A suspended account is signed out and can't sign in. */
+  suspendedAt: timestamp("suspended_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -143,6 +145,7 @@ export const listing = pgTable(
  * shipped    – in transit
  * delivered  – arrived; buyer has 3 days to report a problem
  * disputed   – buyer reported a problem; money stays on hold
+ * returning  – staff decided on a return; the buyer ships it back with Yabe's label, then is refunded
  * completed  – seller paid out
  * cancelled  – someone backed out before payment
  * refunded   – Yabe staff refunded the buyer after a reported problem
@@ -154,6 +157,7 @@ export const dealStage = pgEnum("deal_stage", [
   "shipped",
   "delivered",
   "disputed",
+  "returning",
   "completed",
   "cancelled",
   "refunded",
@@ -194,6 +198,12 @@ export const deal = pgTable(
     completedAt: timestamp("completed_at"),
     cancelledById: text("cancelled_by_id").references(() => user.id),
     cancelledAt: timestamp("cancelled_at"),
+    /** When staff were told this package seems lost (in transit too long). */
+    lostFlaggedAt: timestamp("lost_flagged_at"),
+    /** Payout attempts that failed. Staff are emailed when it reaches the alert level. */
+    payoutFailures: integer("payout_failures").notNull().default(0),
+    /** The buyer's bank disputed the card charge: "open", "won" or "lost". Payouts wait while open or lost. */
+    chargeback: text("chargeback"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -252,6 +262,8 @@ export const payment = pgTable(
     transferId: text("transfer_id"),
     payoutCents: integer("payout_cents"),
     refundId: text("refund_id"),
+    /** Cents refunded so far. Equal to totalCents for a full refund. */
+    refundedCents: integer("refunded_cents").notNull().default(0),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -277,6 +289,8 @@ export const shipment = pgTable(
     trackingUrl: text("tracking_url"),
     labelCostCents: integer("label_cost_cents"),
     signatureRequired: boolean("signature_required").notNull().default(false),
+    /** A return label: from the buyer back to the seller. */
+    isReturn: boolean("is_return").notNull().default(false),
     /** Latest carrier status, e.g. TRANSIT or DELIVERED. */
     trackingStatus: text("tracking_status"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -299,8 +313,15 @@ export const dispute = pgTable(
       .references(() => user.id),
     reason: text("reason").notNull(),
     status: disputeStatus("status").notNull().default("open"),
-    /** What Yabe staff decided: "seller" (seller paid) or "buyer" (buyer refunded). */
+    /**
+     * What Yabe staff decided: "seller" (seller paid), "buyer" (full refund, buyer keeps it),
+     * "partial" (part refunded, seller paid the rest) or "return" (refund once it's sent back).
+     */
     decision: text("decision"),
+    /** Cents refunded to the buyer for a "partial" decision. */
+    refundCents: integer("refund_cents"),
+    /** For a "return": who pays the return label, "buyer" (taken off the refund) or "seller" (Yabe covers it). */
+    returnPaidBy: text("return_paid_by"),
     /** Staff's explanation, shown to both sides in the chat. */
     outcome: text("outcome"),
     resolvedById: text("resolved_by_id").references(() => user.id),

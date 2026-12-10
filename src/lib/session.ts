@@ -1,6 +1,9 @@
 import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { user } from "@/db/schema";
 import { auth } from "./auth";
 
 export type CurrentUser = { id: string; name: string; email: string; emailVerified: boolean };
@@ -10,7 +13,14 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   const result = await auth.api.getSession({ headers: await headers() });
   if (!result) return null;
   const { id, name, email, emailVerified } = result.user;
+  // Staff suspended this account: treat it as signed out everywhere, even on an old session.
+  if (await isSuspended(id)) return null;
   return { id, name, email, emailVerified };
+}
+
+export async function isSuspended(userId: string) {
+  const [row] = await db.select({ at: user.suspendedAt }).from(user).where(eq(user.id, userId));
+  return Boolean(row?.at);
 }
 
 /** The signed-in user. Visitors are sent to sign in, then back to `returnTo`. */

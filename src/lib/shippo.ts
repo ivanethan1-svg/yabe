@@ -106,7 +106,11 @@ export async function buyLabel(opts: {
     }
     refusals.push(t.messages?.map((m) => m.text).join(" ") || `${r.provider} didn't issue a label.`);
   }
-  if (!rate || !tx) throw new LabelError(refusals[refusals.length - 1]);
+  if (!rate || !tx) {
+    // A carrier that isn't switched on for Yabe says so, which helps nobody. Show the reason about the parcel or address.
+    const useful = refusals.find((r) => !/not yet registered|activate account|account/i.test(r));
+    throw new LabelError(useful ?? refusals[refusals.length - 1]);
+  }
   return {
     transactionId: tx.object_id,
     carrier: CARRIER_NAME[rate.provider.toLowerCase()] ?? rate.provider,

@@ -2,11 +2,14 @@ import Link from "next/link";
 import { DraftNotice, LEGAL_UPDATED } from "@/components/legal-draft";
 import { formatMoney } from "@/lib/money";
 import {
+  AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
   BANNED_ITEMS,
   BUYER_PROTECTION_RATE,
   DISPUTE_WINDOW_DAYS,
   HIGH_VALUE_CENTS,
   MAX_PRICE_CENTS,
+  PAY_WITHIN_HOURS,
+  PICKUP_AUTO_CONFIRM_DAYS,
   PICKUP_ONLY_CATEGORIES,
   SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
@@ -100,8 +103,9 @@ export default function TermsPage() {
       <h2>6. Payment and how Yabe holds money</h2>
       <ul>
         <li>
-          The buyer pays when both sides have confirmed, by card through Stripe. Yabe does not see or store full card
-          numbers.
+          The buyer pays when both sides have confirmed, by card through Stripe, within {PAY_WITHIN_HOURS} hours. If
+          they don&apos;t, the deal is cancelled. Until the buyer pays, either side may back out. Yabe does not see or
+          store full card numbers.
         </li>
         <li>
           Yabe holds the payment until the deal is finished. The seller is paid the item price minus the seller fee when
@@ -118,7 +122,9 @@ export default function TermsPage() {
       <ul>
         <li>
           The seller must ship (or hand over, for pickup items) within {SHIP_WITHIN_BUSINESS_DAYS} business days of
-          payment. If they don&apos;t, the buyer may cancel and get a full refund.
+          payment. If they don&apos;t, the buyer may cancel and get a full refund. If nothing has shipped after{" "}
+          {AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS} business days, Yabe cancels the deal and refunds the buyer
+          automatically.
         </li>
         <li>Sellers ship with the Yabe prepaid label so delivery can be tracked to the buyer&apos;s address.</li>
         <li>
@@ -127,7 +133,8 @@ export default function TermsPage() {
         </li>
         <li>
           {PICKUP_ONLY_CATEGORIES.join(", ")} is local pickup only for now. Buyer and seller must be in the same area
-          and arrange a safe meeting place. The hand-over is recorded in the deal, and delivery is counted from then.
+          and arrange a safe meeting place. The seller records the hand-over and the buyer confirms it. If the buyer neither confirms nor reports a problem
+          within {PICKUP_AUTO_CONFIRM_DAYS} days, the item counts as picked up.
           Meet in public, and never share more personal information than you need to.
         </li>
       </ul>
@@ -140,12 +147,14 @@ export default function TermsPage() {
         </li>
         <li>
           Yabe staff review the chat, photos, listing and tracking, and may ask either side for more information. We then
-          decide to pay the seller or refund the buyer. Our decision on how the held payment is released is final for
+          decide to pay the seller, refund part of the price while the buyer keeps the item, have the item returned and
+          then refund the buyer, or refund the buyer in full. Our decision on how the held payment is released is final for
           Yabe, though it does not limit any rights you have under law.
         </li>
         <li>
-          If a return is needed, whoever is at fault pays the return shipping: the seller if the item was not as
-          described, the buyer otherwise. A refund may wait until the seller has the item back.
+          If a return is needed, Yabe provides a prepaid return label and the refund is made once tracking shows the
+          seller has the item back. Whoever is at fault pays the return shipping: if it&apos;s the buyer, the label cost
+          comes off their refund.
         </li>
         <li>
           A refund returns what the buyer paid for the deal (item, shipping and buyer protection fee) to the original
@@ -159,7 +168,7 @@ export default function TermsPage() {
         You own the listings, messages and photos you post. You give Yabe a license to store, show and use them to run
         the marketplace, settle disputes, prevent fraud and meet legal duties. Don&apos;t post anything illegal,
         harassing, misleading, or that you don&apos;t have the right to share. Messages and photos in a deal can be read
-        by the other side and by Yabe staff.
+        by the other side, and by Yabe staff when a problem is reported or a card payment is disputed.
       </p>
 
       <h2>10. Conduct</h2>

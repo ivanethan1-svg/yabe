@@ -23,7 +23,10 @@ import {
   canConfirm,
   canReportProblem,
   currentStep,
+  autoRefundDeadline,
   disputeDeadline,
+  payDeadline,
+  pickupAutoConfirmAt,
   shipDeadline,
   stepsFor,
   type DealFacts,
@@ -35,12 +38,12 @@ import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
-import { shipment, user, type Address } from "@/db/schema";
+import { deal as dealTable, payment, shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
 import { flushEmailsSoon } from "@/lib/email";
 import { shippoConfigured } from "@/lib/shippo";
 import { testToolsOn as testTools } from "@/lib/test-tools";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 
 const shortDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 
@@ -60,15 +63,25 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
     flushEmailsSoon();
     d = (await getDealForUser(id, me.id))!;
   }
-  const [messages, [ship], [seller]] = await Promise.all([
+  const [messages, ships, [seller], [paidRow], [times]] = await Promise.all([
     getMessages(d.id),
     db.select().from(shipment).where(eq(shipment.dealId, d.id)),
     db.select({ shipFrom: user.shipFrom }).from(user).where(eq(user.id, d.sellerId)),
+    db
+      .select({ payoutCents: payment.payoutCents })
+      .from(payment)
+      .where(and(eq(payment.dealId, d.id), isNotNull(payment.transferId))),
+    db.select({ confirmedAt: dealTable.confirmedAt }).from(dealTable).where(eq(dealTable.id, d.id)),
   ]);
+  const ship = ships.find((s) => !s.isReturn);
+  const back = ships.find((s) => s.isReturn);
   const extras: Extras = {
     hasYabeLabel: Boolean(ship?.shippoTransactionId),
     trackingUrl: ship?.trackingUrl ?? null,
     savedFrom: d.role === "seller" ? (seller?.shipFrom ?? null) : null,
+    returnLabel: back ? { carrier: back.carrier, trackingNumber: back.trackingNumber, trackingUrl: back.trackingUrl } : null,
+    payoutCents: paidRow?.payoutCents ?? null,
+    confirmedAt: times?.confirmedAt ?? null,
   };
 
   const otherName = d.role === "buyer" ? d.sellerName : d.buyerName;
@@ -146,7 +159,15 @@ function Steps({ d }: { d: DealView }) {
   );
 }
 
-type Extras = { hasYabeLabel: boolean; trackingUrl: string | null; savedFrom: Address | null };
+type Extras = {
+  hasYabeLabel: boolean;
+  trackingUrl: string | null;
+  savedFrom: Address | null;
+  returnLabel: { carrier: string; trackingNumber: string; trackingUrl: string | null } | null;
+  /** What the seller was actually sent (lower after a partial refund). */
+  payoutCents: number | null;
+  confirmedAt: Date | null;
+};
 
 function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: Extras }) {
   const fields = { dealId: d.id };
@@ -158,7 +179,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
 
   switch (d.stage) {
     case "cancelled":
-      return <p className="note">This deal was cancelled. The listing went back on the wanted board.</p>;
+      return <p className="note">This deal was cancelled. The reason is in the chat.</p>;
 
     case "talking": {
       if (d.counterCents !== null) {
@@ -223,15 +244,35 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       );
     }
 
-    case "confirmed":
+    case "confirmed": {
+      const by = x.confirmedAt ? shortDate(payDeadline(x.confirmedAt)) : null;
+      const backOut = (
+        <ActionButton
+          action={backOutAction}
+          fields={fields}
+          label="Back out"
+          className="btn ghost wide"
+          confirmText="Back out of this deal? Nothing has been charged, and the listing goes back on the wanted board."
+        />
+      );
       return d.role === "buyer"
         ? stack(
             <>
               <ActionButton action={payAction} fields={fields} label={`Pay ${formatMoney(total)}`} pendingLabel="Opening secure checkout…" />
-              <small className="who">Secure checkout by Stripe. Yabe holds the money until you have the item.</small>
+              <small className="who">
+                Secure checkout by Stripe. Yabe holds the money until you have the item.
+                {by && ` Pay by ${by}, or the deal is cancelled.`}
+              </small>
+              {backOut}
             </>,
           )
-        : wait(`Waiting for ${otherName} to pay`);
+        : stack(
+            <>
+              {wait(`Waiting for ${otherName} to pay${by ? ` (by ${by})` : ""}`)}
+              {backOut}
+            </>,
+          );
+    }
 
     case "paid": {
       const by = d.paidAt ? shortDate(shipDeadline(d.paidAt)) : "";
@@ -252,6 +293,9 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       return stack(
         <>
           {wait(`Waiting for ${otherName} to ${pickup ? "meet up" : "ship"} (by ${by})`)}
+          {d.paidAt && (
+            <small className="who">If nothing happens by {shortDate(autoRefundDeadline(d.paidAt))}, Yabe refunds you automatically.</small>
+          )}
           {canCancelUnshipped(f, "buyer").ok && (
             <ActionButton
               action={cancelUnshippedAction}
@@ -296,6 +340,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             <>
               <p className="note">
                 <b>{otherName} says they handed it over.</b> Confirm once you have it. You then have 3 days to report a problem.
+                {d.shippedAt && ` If you do nothing, it counts as picked up on ${shortDate(pickupAutoConfirmAt(d.shippedAt))}.`}
               </p>
               <ActionButton
                 action={confirmPickupAction}
@@ -333,10 +378,40 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
         </p>
       );
 
+    case "returning":
+      return d.role === "buyer"
+        ? stack(
+            <>
+              <p className="note">
+                <b>Send it back for your refund.</b> Print the prepaid label, pack the item and drop it off. You&apos;re
+                refunded as soon as tracking shows {otherName} has it.
+              </p>
+              <a className="btn wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
+                Print the return label
+              </a>
+              {x.returnLabel && (
+                <small className="who">
+                  {x.returnLabel.carrier} tracking{" "}
+                  {x.returnLabel.trackingUrl ? (
+                    <a href={x.returnLabel.trackingUrl} target="_blank" rel="noreferrer">{x.returnLabel.trackingNumber}</a>
+                  ) : (
+                    x.returnLabel.trackingNumber
+                  )}
+                </small>
+              )}
+            </>,
+          )
+        : stack(
+            <>
+              {wait(`Coming back to you${x.returnLabel ? ` · ${x.returnLabel.carrier} ${x.returnLabel.trackingNumber}` : ""}`)}
+              <small className="who">Yabe decided on a return. The buyer is refunded once it&apos;s delivered back to your saved address.</small>
+            </>,
+          );
+
     case "refunded":
       return (
         <p className="note">
-          <b>Refunded.</b> Yabe reviewed the problem and refunded the buyer. The reason is in the chat.
+          <b>Refunded.</b> Yabe refunded the buyer. The reason is in the chat.
         </p>
       );
 
@@ -344,7 +419,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       return (
         <p className="note">
           <b>Deal complete.</b>{" "}
-          {d.role === "seller" ? `${formatMoney(sellerPayout(d.priceCents))} was sent to your payout account.` : "Enjoy it!"}
+          {d.role === "seller" ? `${formatMoney(x.payoutCents ?? sellerPayout(d.priceCents))} was sent to your payout account.` : "Enjoy it!"}
         </p>
       );
   }
