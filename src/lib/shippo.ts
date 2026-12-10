@@ -133,11 +133,5 @@ export async function trackingStatus(carrier: string, trackingNumber: string) {
   return t.tracking_status?.status ?? null;
 }
 
-/** Asks Shippo to send tracking updates for a number Yabe didn't buy the label for. */
-export async function watchTracking(carrier: string, trackingNumber: string) {
-  const token = SHIPPO_CARRIER[carrier] ?? carrier.toLowerCase();
-  await call("/tracks/", { method: "POST", body: { carrier: token, tracking_number: trackingNumber } });
-}
-
 /** The label couldn't be bought. The message is safe to show. */
 export class LabelError extends Error {}

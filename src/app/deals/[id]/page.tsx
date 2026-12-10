@@ -37,10 +37,10 @@ import { db } from "@/db";
 import { shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
 import { shippoConfigured } from "@/lib/shippo";
+import { testToolsOn as testTools } from "@/lib/test-tools";
 import { eq } from "drizzle-orm";
 
 const shortDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-const testTools = () => process.env.YABE_TEST_TOOLS === "true";
 
 function facts(d: DealView): DealFacts {
   return { ...d };

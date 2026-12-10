@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { canChat } from "@/lib/deal-rules";
 import { DealError, getDealForUser, sendMessage } from "@/lib/deals";
+import { allowAttempt } from "@/lib/rate-limit";
 import { getCurrentUser } from "@/lib/session";
 import { MAX_PHOTO_BYTES, savePhoto, sniffImageType } from "@/lib/storage";
 
@@ -14,6 +15,9 @@ export async function POST(req: Request, ctx: RouteContext<"/api/deals/[id]/phot
   if (!me) return Response.json({ error: "Sign in first." }, { status: 401 });
   const d = await getDealForUser(id, me.id);
   if (!d) return Response.json({ error: "Deal not found." }, { status: 404 });
+  if (!(await allowAttempt(`photo:user:${me.id}`, 30, 60 * 60))) {
+    return Response.json({ error: "That's a lot of photos for one hour. Try again later." }, { status: 429 });
+  }
 
   const form = await req.formData().catch(() => null);
   const file = form?.get("photo");

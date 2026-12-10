@@ -6,6 +6,9 @@ import { deal, listing, payment, user } from "@/db/schema";
 // A stand-in for Stripe that records what Yabe asks it to do.
 const calls: { method: string; args: unknown[] }[] = [];
 let sessionCount = 0;
+// What each fake checkout session charges, so retrieve() can report it like Stripe.
+const sessionTotals = new Map<string, number>();
+let overrideAmount: number | null = null;
 const record = (method: string, result: (...a: unknown[]) => unknown) =>
   vi.fn(async (...args: unknown[]) => {
     calls.push({ method, args });
@@ -26,10 +29,17 @@ const fakeStripe = {
   },
   checkout: {
     sessions: {
-      create: record("sessions.create", () => ({ id: `cs_${++sessionCount}`, url: `https://checkout.stripe.test/${sessionCount}` })),
+      create: record("sessions.create", (params) => {
+        const id = `cs_${++sessionCount}`;
+        const items = (params as { line_items: { price_data: { unit_amount: number } }[] }).line_items;
+        sessionTotals.set(id, items.reduce((sum, li) => sum + li.price_data.unit_amount, 0));
+        return { id, url: `https://checkout.stripe.test/${sessionCount}` };
+      }),
       retrieve: record("sessions.retrieve", (id) => ({
         id,
         payment_status: "paid",
+        amount_total: overrideAmount ?? sessionTotals.get(id as string),
+        currency: "usd",
         collected_information: {
           shipping_details: {
             name: "Maya Lopez",
@@ -47,6 +57,7 @@ vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: 
 
 // A stand-in for Shippo.
 let carrierStatus = "TRANSIT";
+let shippoOn = false;
 const buyLabel = vi.fn<(opts: unknown) => Promise<object>>(async () => ({
   transactionId: "shippo_tx_1",
   carrier: "USPS",
@@ -57,11 +68,10 @@ const buyLabel = vi.fn<(opts: unknown) => Promise<object>>(async () => ({
   costCents: 8_40,
 }));
 vi.mock("@/lib/shippo", () => ({
-  shippoConfigured: () => true,
+  shippoConfigured: () => shippoOn,
   buyLabel: (o: unknown) => buyLabel(o),
   labelUrl: async () => "https://shippo.test/label.pdf",
   trackingStatus: async () => carrierStatus,
-  watchTracking: async () => {},
   LabelError: class extends Error {},
 }));
 
@@ -176,6 +186,20 @@ describe("buyer pays", () => {
     expect(called("transfers.create")[0].args[0]).toMatchObject({ amount: 82_80 }); // $90 - 8%
   });
 
+  it("refunds a payment whose amount doesn't match what Yabe asked for", async () => {
+    const { dealId } = await confirmedDeal();
+    await payments.startCheckout(dealId, "maya", "https://yabe.test");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    overrideAmount = 1_00;
+    try {
+      await payments.onCheckoutCompleted(p.checkoutSessionId);
+    } finally {
+      overrideAmount = null;
+    }
+    expect(called("refunds.create")).toHaveLength(1);
+    expect(await stage(dealId)).toBe("confirmed");
+  });
+
   it("refunds a second payment for an already-paid deal", async () => {
     const { dealId } = await confirmedDeal();
     await payments.startCheckout(dealId, "maya", "https://yabe.test");
@@ -262,6 +286,38 @@ describe("shipping", () => {
     await payments.onTrackingUpdate("9400100000000000000001"); // repeats are harmless
     expect(await stage(dealId)).toBe("delivered");
     carrierStatus = "TRANSIT";
+  });
+});
+
+describe("fake deliveries", () => {
+  it("with Shippo on, a seller can't type in any tracking number", async () => {
+    const { dealId } = await paidDeal();
+    shippoOn = true;
+    try {
+      await expect(payments.markShipped(dealId, "jordan", "USPS", "9400111899223")).rejects.toThrow(/prepaid label/);
+    } finally {
+      shippoOn = false;
+    }
+    expect(await stage(dealId)).toBe("paid");
+  });
+
+  it("refuses a tracking number already used on another deal", async () => {
+    const first = await paidDeal();
+    await payments.markShipped(first.dealId, "jordan", "USPS", "9400111899223");
+    const second = await paidDeal();
+    await expect(payments.markShipped(second.dealId, "jordan", "USPS", "9400111899223")).rejects.toThrow(/already used/);
+  });
+
+  it("tracking updates only count for Yabe's own labels", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    carrierStatus = "DELIVERED";
+    try {
+      await payments.onTrackingUpdate("9400111899223");
+    } finally {
+      carrierStatus = "TRANSIT";
+    }
+    expect(await stage(dealId)).toBe("shipped");
   });
 });
 

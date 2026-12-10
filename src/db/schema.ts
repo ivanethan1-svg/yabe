@@ -305,6 +305,17 @@ export const dispute = pgTable(
   (t) => [index("dispute_deal_idx").on(t.dealId)],
 );
 
+// ---------------------------------------------------------------------------
+// Rate limits (shared by every server instance, unlike in-memory counters)
+// ---------------------------------------------------------------------------
+
+export const rateLimit = pgTable("rate_limit", {
+  /** What is being limited and for whom, e.g. "sign-in:email:a@b.com". */
+  key: text("key").primaryKey(),
+  count: integer("count").notNull(),
+  windowStart: timestamp("window_start").notNull(),
+});
+
 export type User = typeof user.$inferSelect;
 export type Payment = typeof payment.$inferSelect;
 export type Deal = typeof deal.$inferSelect;
