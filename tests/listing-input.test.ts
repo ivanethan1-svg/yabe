@@ -35,12 +35,15 @@ describe("parseListingForm", () => {
     ["price", "abc", "Enter a price"],
     ["price", "0", "at least $1"],
     ["price", "12.50", "whole-dollar"],
-    ["price", "60000", "at most"],
+    ["price", "10001", "at most $10,000"],
     ["condition", "Broken", "condition"],
     ["shipToZip", "6061", "ZIP"],
   ])("rejects a bad %s (%s)", (field, value, message) => {
     const r = parseListingForm(form({ ...good, [field]: value }));
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.errors[field as keyof typeof r.errors]).toContain(message);
+  });
+  it("accepts the $10,000 cap exactly", () => {
+    expect(parseListingForm(form({ ...good, price: "10000" })).ok).toBe(true);
   });
 });

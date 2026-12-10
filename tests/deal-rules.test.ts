@@ -93,6 +93,8 @@ describe("counter-offers", () => {
     expect(canCounter(talking, "buyer", 110_00).ok).toBe(false);
     expect(canCounter(talking, "seller", 110_50).ok).toBe(false);
     expect(canCounter(talking, "seller", 95_00).ok).toBe(false); // same price
+    expect(canCounter(talking, "seller", 10_000_00).ok).toBe(true); // the cap
+    expect(canCounter(talking, "seller", 10_001_00).ok).toBe(false); // over the cap
     expect(canCounter({ ...talking, stage: "confirmed" }, "seller", 110_00).ok).toBe(false);
     const pending = { ...talking, counterCents: 110_00 };
     expect(canAnswerCounter(pending, "buyer").ok).toBe(true);

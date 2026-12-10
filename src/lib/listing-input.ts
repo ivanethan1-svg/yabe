@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { formatMoney } from "./money";
 import {
   CATEGORIES,
   CONDITIONS,
@@ -18,7 +19,7 @@ export const listingInput = z.object({
       .number({ error: "Enter a price." })
       .int("Use a whole-dollar price.")
       .min(MIN_PRICE_CENTS / 100, "The price must be at least $1.")
-      .max(MAX_PRICE_CENTS / 100, "The price can be at most $50,000."),
+      .max(MAX_PRICE_CENTS / 100, `The price can be at most ${formatMoney(MAX_PRICE_CENTS)}.`),
   ),
   condition: z.enum(CONDITIONS, { error: "Pick a condition." }),
   size: trimmed(20).optional().transform((v) => v || null),
