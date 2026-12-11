@@ -282,7 +282,7 @@ export function completesConfirm(d: DealFacts, role: Role) {
 export type Step = { title: string; detail: string };
 
 /** The step tracker shown beside the chat, matching the prototype. */
-export function stepsFor(priceCents: number, category: string): Step[] {
+export function stepsFor(priceCents: number, category: string, sellerPaidSales = NEW_SELLER_SALES): Step[] {
   const big = isHighValue(priceCents);
   const pickup = isPickupOnly(category);
   return [
@@ -292,7 +292,12 @@ export function stepsFor(priceCents: number, category: string): Step[] {
       ? { title: "Local pickup", detail: "Meet up; the buyer confirms they picked it up" }
       : { title: "Seller ships", detail: big ? "Prepaid label, signature on delivery" : "Prepaid label, tracking in chat" },
     { title: pickup ? "Picked up" : "Delivered", detail: "Buyer has 3 days to report a problem" },
-    { title: "Seller paid", detail: "When the buyer OKs it, or 3 days after delivery" },
+    {
+      title: "Seller paid",
+      detail: isNewSeller(sellerPaidSales)
+        ? `${NEW_SELLER_PAYOUT_DAYS} days after ${pickup ? "pickup" : "delivery"} (new seller), if no problem is reported`
+        : "When the buyer OKs it, or 3 days after delivery",
+    },
   ];
 }
 

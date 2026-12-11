@@ -68,6 +68,8 @@ describe("deal rules", () => {
     expect(stepsFor(95_00, "Sneakers")[2].title).toBe("Seller ships");
     expect(stepsFor(95_00, "Furniture")[2].title).toBe("Local pickup");
     expect(stepsFor(650_00, "Watches")[2].detail).toContain("signature");
+    expect(stepsFor(95_00, "Sneakers", 0)[4].detail).toMatch(/^7 days after delivery \(new seller\)/);
+    expect(stepsFor(95_00, "Sneakers", 3)[4].detail).toBe("When the buyer OKs it, or 3 days after delivery");
     expect(currentStep(talking)).toBe(0);
     expect(currentStep({ ...talking, sellerConfirmed: true })).toBe(1);
     expect(currentStep({ ...talking, stage: "confirmed" })).toBe(2);

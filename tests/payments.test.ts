@@ -917,6 +917,18 @@ describe("card chargebacks", () => {
   });
 });
 
+describe("chargeback that arrives before the payment is recorded", () => {
+  it("fails so Stripe sends it again, then works once the payment is in", async () => {
+    const { dealId, sessionId } = await paidDeal();
+    const cb = { id: "du_early", charge: "ch_not_yet", payment_intent: "pi_not_yet", amount: 115_00, reason: "fraudulent", status: "needs_response" };
+    await expect(payments.onChargebackOpened(cb as never)).rejects.toThrow(/no Yabe payment recorded/);
+    expect(called("disputes.update")).toEqual([]);
+    await payments.onChargebackOpened({ ...cb, charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}` } as never);
+    const [d] = await db.select().from(deal).where(eq(deal.id, dealId));
+    expect(d).toMatchObject({ chargeback: "open", chargebackDisputeId: "du_early" });
+  });
+});
+
 describe("chargebacks after the seller was paid", () => {
   async function lostAfterPayout() {
     const { sendMessage } = await import("@/lib/deals");
