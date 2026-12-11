@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { sendMessageAction, type FormState } from "@/app/actions";
 
 export type ChatLine = {
@@ -13,6 +13,18 @@ export type ChatLine = {
 };
 
 const POLL_MS = 4000;
+
+const noSubscribe = () => () => {};
+
+/**
+ * A message time in the reader's own time zone. The server doesn't know that
+ * zone (it would show UTC), so the time is only filled in once in the browser.
+ */
+function LocalTime({ iso }: { iso: string }) {
+  const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false);
+  if (!inBrowser) return null;
+  return <>{new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</>;
+}
 
 /** Shrink a photo in the browser before upload: phones take 5-12 MB photos. */
 async function shrink(file: File): Promise<Blob> {
@@ -86,8 +98,8 @@ export function Chat(props: {
               ) : (
                 m.body
               )}
-              <small suppressHydrationWarning>
-                {new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              <small>
+                <LocalTime iso={m.at} />
                 {m.kind === "them" && (
                   <>
                     {" · "}

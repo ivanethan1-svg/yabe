@@ -196,6 +196,7 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canPay(facts, role));
     const [l] = await tx.select({ title: listing.title }).from(listing).where(eq(listing.id, d.listingId));
+    const [buyer] = await tx.select({ email: user.email }).from(user).where(eq(user.id, buyerId));
     const protection = buyerProtectionFee(d.priceCents);
     const total = buyerTotal(d.priceCents, d.shippingCents);
     // Prices are before tax ("exclusive"): Stripe Tax adds tax on top for the buyer's address.
@@ -210,6 +211,8 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
     });
     const session = await getStripe().checkout.sessions.create({
       mode: "payment",
+      // Fill in the buyer's Yabe email so they don't have to type it again.
+      ...(buyer?.email ? { customer_email: buyer.email } : {}),
       // Cards only: they settle right away, so Yabe can hold and release the money reliably.
       allowed_payment_method_types: ["card"],
       line_items: [
