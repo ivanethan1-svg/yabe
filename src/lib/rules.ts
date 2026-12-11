@@ -172,3 +172,9 @@ export const MIN_BANK_PAYOUT_CENTS = 10_00;
 
 /** Stripe activity this recent isn't checked yet: Yabe's own record of it may still be on its way. */
 export const SYNC_SETTLE_MINUTES = 15;
+
+/** Stripe Connect's charge when a seller's money goes on to their bank: 0.25% + 25¢ per payout. */
+export const SELLER_PAYOUT_FEE_RATE = 0.0025;
+export const SELLER_PAYOUT_FEE_FIXED_CENTS = 25;
+/** Stripe Connect's monthly charge per seller who was paid that month. */
+export const ACTIVE_SELLER_MONTHLY_CENTS = 2_00;

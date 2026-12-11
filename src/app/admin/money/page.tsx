@@ -10,6 +10,8 @@ import { accountNo, moneyNow, moneyReport, parseRange } from "@/lib/money-report
 export const metadata = { title: "Staff: money" };
 
 const m = (cents: number) => (cents < 0 ? `−${formatMoney(-cents)}` : formatMoney(cents));
+/** An amount taken away in the money flow. */
+const less = (cents: number) => (cents === 0 ? formatMoney(0) : `− ${m(cents)}`);
 const when = (d: Date) =>
   d.toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -22,8 +24,6 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
   const today = bookDay(new Date());
   const q = `from=${range.from}&to=${range.to}`;
   const profit = r.totalIncome - r.totalCosts - r.labels.cents;
-  const stripeTotal = now.stripe?.total ?? null;
-  const shortfall = now.stripe ? now.heldForOpenDeals - now.stripe.total : 0;
   const preset = (label: string, from: string, to: string) => (
     <Link className="chip" aria-current={range.from === from && range.to === to} href={`/admin/money?from=${from}&to=${to}`}>
       {label}
@@ -56,43 +56,101 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
           included. Set payouts to manual in Stripe (Settings, Payouts). Yabe then sends only its own share each day.
         </p>
       )}
-      {shortfall > 0 && (
+      {now.flow && now.flow.shortfall > 0 && (
         <p className="alert" role="alert">
-          Stripe holds {m(stripeTotal ?? 0)}, less than the {m(now.heldForOpenDeals)} open deals need. Refunds and seller
+          Stripe holds {m(now.flow.inStripe.total)}, {m(now.flow.shortfall)} less than open deals need. Refunds and seller
           payouts could fail until it&apos;s topped up.
         </p>
       )}
-      <div className="stats">
-        <div className="panel">
-          In Stripe now<strong>{stripeTotal === null ? "Can't reach Stripe" : m(stripeTotal)}</strong>
-          {now.stripe && <span className="who">{m(now.stripe.available)} available, {m(now.stripe.pending)} on its way</span>}
+      {!now.flow ? (
+        <div className="empty">Can&apos;t reach Stripe right now, so the balance isn&apos;t shown.</div>
+      ) : (
+        <div className="panel flow" style={{ marginTop: 12 }}>
+          <table className="ledger flowtable">
+            <tbody>
+              <tr className="step">
+                <td>
+                  <b>1. In Stripe now</b>
+                  <div className="who">
+                    {m(now.flow.inStripe.available)} released by Stripe, {m(now.flow.inStripe.pending)} still arriving from
+                    card payments.
+                    {now.flow.inStripe.available < 0 && " Below zero only means refunds and payouts went out before recent payments were released. Normal for a few days."}
+                  </div>
+                </td>
+                <td className="n big">{m(now.flow.inStripe.total)}</td>
+              </tr>
+              <tr className="step">
+                <td>
+                  <b>2. Waiting to be paid to sellers</b>
+                  <div className="who">
+                    {now.flow.forSellers.deals} open deal{now.flow.forSellers.deals === 1 ? "" : "s"}: the price minus Yabe&apos;s
+                    fee. Sent when each buyer confirms, or 3 days after delivery.
+                  </div>
+                </td>
+                <td className="n big">{less(now.flow.forSellers.cents)}</td>
+              </tr>
+              <tr>
+                <td>
+                  Also on those deals, not Yabe&apos;s yet
+                  <div className="who">
+                    Yabe&apos;s fees, shipping and sales tax. They become Yabe&apos;s when a deal finishes, and go back to the
+                    buyer if it falls through.
+                  </div>
+                </td>
+                <td className="n">{less(now.flow.notYetYabes)}</td>
+              </tr>
+              <tr>
+                <td>
+                  Kept in Stripe as a cushion
+                  <div className="who">For chargebacks and Stripe&apos;s own monthly fees.</div>
+                </td>
+                <td className="n">{less(now.flow.cushion)}</td>
+              </tr>
+              <tr className="step">
+                <td>
+                  <b>3. Waiting to go to Yabe&apos;s bank</b>
+                  <div className="who">
+                    {m(now.flow.toBankToday)} can go today; the rest once Stripe releases recent card payments.
+                    {now.schedule?.interval !== "manual" && " Not sent yet: Stripe payouts need to be set to manual first."}
+                  </div>
+                </td>
+                <td className="n big">{m(now.flow.toBank)}</td>
+              </tr>
+              {now.flow.costs.map((c) => (
+                <tr key={c.label}>
+                  <td>
+                    {c.label}
+                    <div className="who">{c.note}</div>
+                  </td>
+                  <td className="n">{less(c.cents)}</td>
+                </tr>
+              ))}
+              <tr className="step">
+                <td>
+                  <b>4. Yabe keeps, after costs still to come</b>
+                  <div className="who">Before software, legal and other bills paid from the bank.</div>
+                </td>
+                <td className="n big">{m(now.flow.keeps)}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-        <div className="panel">
-          Held for open deals<strong>{m(now.heldForOpenDeals)}</strong>
-          <span className="who">Buyers&apos; payments not yet paid out or refunded (with their tax)</span>
+      )}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", margin: "12px 0 24px" }}>
+        <div style={{ width: 280 }}>
+          <StaffForm action={syncMoneyAction} fields={{}} label="Check against Stripe now" />
         </div>
-        <div className="panel">
-          Deals in progress (books)<strong>{m(now.dealsInProgress)}</strong>
-          <span className="who">The same money without sales tax</span>
-        </div>
-        <div className="panel">
-          Sales tax collected<strong>{m(now.salesTaxOwed)}</strong>
-          <span className="who">Since the books started, before any payment to the state</span>
-        </div>
-        <div className="panel">
-          Stripe in the books<strong>{m(now.booksStripe)}</strong>
-          <span className="who">
-            {now.sync?.coveredTo
-              ? `Checked up to ${when(now.sync.coveredTo)}`
-              : now.sync?.error
-                ? `Last check failed: ${now.sync.error}`
-                : "Not checked yet"}
-          </span>
-        </div>
+        <span className="who">
+          {now.booksMatch === null
+            ? now.sync?.error
+              ? `Last check failed: ${now.sync.error}`
+              : "Yabe's books haven't been checked against Stripe yet."
+            : now.booksMatch
+              ? `Yabe's books matched Stripe to the cent at the last check (${when(now.sync!.coveredTo!)}).`
+              : "At the last check Yabe's books and Stripe disagreed. See below."}
+        </span>
       </div>
-      <div style={{ maxWidth: 320, marginBottom: 24 }}>
-        <StaffForm action={syncMoneyAction} fields={{}} label="Check against Stripe now" />
-      </div>
+
 
       {now.issues.length > 0 && (
         <>
