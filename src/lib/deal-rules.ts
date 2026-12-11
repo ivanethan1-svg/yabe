@@ -6,6 +6,8 @@ import {
   isHighValue,
   isPickupOnly,
   LOST_PACKAGE_DAYS,
+  NEW_SELLER_PAYOUT_DAYS,
+  NEW_SELLER_SALES,
   MAX_OPEN_DEALS_PER_SELLER,
   MAX_PRICE_CENTS,
   MIN_PRICE_CENTS,
@@ -34,6 +36,8 @@ export type DealFacts = {
   deliveredAt: Date | null;
   /** A seller counter-offer waiting for the buyer, in cents. */
   counterCents: number | null;
+  /** The buyer already said it's as described (a new seller's payout is waiting). */
+  receiptConfirmed?: boolean;
 };
 
 export type Verdict = { ok: true } | { ok: false; reason: string };
@@ -117,6 +121,7 @@ export function canConfirmPickup(d: DealFacts, role: Role): Verdict {
 export function canReleaseByBuyer(d: DealFacts, role: Role): Verdict {
   if (role !== "buyer") return no("Only the buyer can release the payment.");
   if (d.stage !== "shipped" && d.stage !== "delivered") return no("Nothing to release yet.");
+  if (d.receiptConfirmed) return no("You already confirmed it's as described.");
   return ok;
 }
 
@@ -127,15 +132,35 @@ export function disputeDeadline(deliveredAt: Date) {
 export function canReportProblem(d: DealFacts, role: Role, now = new Date()): Verdict {
   if (role !== "buyer") return no("Only the buyer can report a problem.");
   if (d.stage !== "shipped" && d.stage !== "delivered") return no("You can report a problem once it ships.");
+  if (d.receiptConfirmed) return no("You confirmed it's as described, so the deal is done.");
   if (d.stage === "delivered" && d.deliveredAt && now > disputeDeadline(d.deliveredAt)) {
     return no(`The ${DISPUTE_WINDOW_DAYS}-day window to report a problem has passed.`);
   }
   return ok;
 }
 
-/** Yabe pays the seller automatically once the dispute window passes with no report. */
-export function autoReleaseDue(d: Pick<DealFacts, "stage" | "deliveredAt">, now = new Date()) {
-  return d.stage === "delivered" && d.deliveredAt !== null && now > disputeDeadline(d.deliveredAt);
+/**
+ * Yabe pays the seller automatically once the dispute window passes with no report
+ * (and, for a new seller, once their longer payout wait is over).
+ */
+export function autoReleaseDue(d: Pick<DealFacts, "stage" | "deliveredAt">, paidSales: number, now = new Date()) {
+  return d.stage === "delivered" && d.deliveredAt !== null && now > payoutDueAt(d.deliveredAt, paidSales);
+}
+
+/** Whether a seller with this many paid sales still has the longer new-seller payout wait. */
+export function isNewSeller(paidSales: number) {
+  return paidSales < NEW_SELLER_SALES;
+}
+
+/**
+ * When the seller can be paid: after the buyer's problem window, or for a new
+ * seller after NEW_SELLER_PAYOUT_DAYS, whichever is later.
+ */
+export function payoutDueAt(deliveredAt: Date, paidSales: number) {
+  const window = disputeDeadline(deliveredAt);
+  if (!isNewSeller(paidSales)) return window;
+  const held = new Date(deliveredAt.getTime() + NEW_SELLER_PAYOUT_DAYS * 24 * 60 * 60 * 1000);
+  return held > window ? held : window;
 }
 
 /** Adds business days (Monday to Friday), ignoring holidays. */

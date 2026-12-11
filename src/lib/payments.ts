@@ -6,6 +6,7 @@ import {
   deal,
   dispute,
   listing,
+  message,
   payment,
   sellerCharge,
   sellerChargeCollection,
@@ -31,9 +32,11 @@ import {
   canReleaseByBuyer,
   canReportProblem,
   disputeDeadline,
+  isNewSeller,
+  payoutDueAt,
   shipDeadline,
 } from "./deal-rules";
-import { bookDealClosed, bookPayment, bookRefund, raiseIssue } from "./books";
+import { bookDealClosed, bookPayment, bookRefund, bookSellerClawback, raiseIssue } from "./books";
 import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
 import {
@@ -54,6 +57,8 @@ import {
   isHighValue,
   isPickupOnly,
   LOST_PACKAGE_DAYS,
+  NEW_SELLER_PAYOUT_DAYS,
+  NEW_SELLER_SALES,
   PICKUP_ONLY_CATEGORIES as PICKUP_ONLY,
   PAY_WITHIN_HOURS,
   PAYOUT_FAILURES_BEFORE_ALERT,
@@ -222,6 +227,10 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
       ],
       ...(tax ? { automatic_tax: { enabled: true } } : {}),
       payment_intent_data: { transfer_group: d.id, metadata: { deal_id: d.id } },
+      // Over $500, the buyer's bank confirms the card (3D Secure, usually a code by text
+      // or in the bank's app). If a confirmed card turns out to be stolen, the bank
+      // carries that chargeback, not Yabe.
+      ...(isHighValue(d.priceCents) ? { payment_method_options: { card: { request_three_d_secure: "any" as const } } } : {}),
       // The phone goes on shipping labels (USPS needs one for a return label from the buyer).
       ...(d.shippingCents > 0
         ? { shipping_address_collection: { allowed_countries: [...SHIPS_TO_COUNTRIES] }, phone_number_collection: { enabled: true } }
@@ -549,8 +558,25 @@ export async function markDelivered(dealId: string) {
   });
 }
 
+const shortDay = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
+
+/** How many sales the deal's seller has been paid for (for the new-seller payout wait). */
+async function sellerPaidSales(tx: Tx, sellerId: string) {
+  const [u] = await tx.select({ n: user.paidSales }).from(user).where(eq(user.id, sellerId));
+  return u?.n ?? 0;
+}
+
+/** A line for the seller about their longer payout wait, when they're new. */
+function newSellerLine(paidSales: number, payDay: Date) {
+  return isNewSeller(paidSales)
+    ? ` Your first ${NEW_SELLER_SALES} sales on Yabe are paid ${NEW_SELLER_PAYOUT_DAYS} days after delivery, so this one goes out on ${shortDay(payDay)}.`
+    : "";
+}
+
 async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date()) {
   await tx.update(deal).set({ stage: "delivered", deliveredAt: now, updatedAt: now }).where(eq(deal.id, dealId));
+  const [{ sellerId }] = await tx.select({ sellerId: deal.sellerId }).from(deal).where(eq(deal.id, dealId));
+  const sales = await sellerPaidSales(tx, sellerId);
   const until = disputeDeadline(now).toLocaleDateString("en-US", { month: "short", day: "numeric" });
   await note(
     tx,
@@ -570,7 +596,9 @@ async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date(
     dealId,
     "seller",
     "Delivered",
-    `${why} You're paid when the buyer confirms it's as described, or automatically after ${until} if they don't report a problem.`,
+    isNewSeller(sales)
+      ? `${why} The buyer has until ${until} to report a problem.${newSellerLine(sales, payoutDueAt(now, sales))}`
+      : `${why} You're paid when the buyer confirms it's as described, or automatically after ${until} if they don't report a problem.`,
   );
 }
 
@@ -640,6 +668,7 @@ async function releaseToSeller(tx: Tx, dealId: string, why: string, refundedCent
   );
   await tx.update(deal).set({ stage: "completed", completedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
   await tx.update(listing).set({ status: "sold", updatedAt: now }).where(eq(listing.id, d.listingId));
+  await tx.update(user).set({ paidSales: sql`${user.paidSales} + 1` }).where(eq(user.id, d.sellerId));
   const feeNote = owedFees ? ` (${formatMoney(owedFees)} went to cancellation fees owed from earlier deals)` : "";
   await note(tx, d.id, `${why} ${formatMoney(amount)} was sent to ${seller.name}${feeNote}.`);
   const parts =
@@ -808,11 +837,36 @@ async function checkNothingRefundedElsewhere(p: typeof payment.$inferSelect) {
 }
 
 /** The buyer says it's as described: pay the seller now. */
-export async function confirmReceipt(dealId: string, buyerId: string) {
+export async function confirmReceipt(dealId: string, buyerId: string, now = new Date()) {
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canReleaseByBuyer(facts, role));
-    await releaseToSeller(tx, d.id, `${await nameOf(tx, buyerId)} confirmed it's as described.`);
+    const buyer = await nameOf(tx, buyerId);
+    const sales = await sellerPaidSales(tx, d.sellerId);
+    const payDay = payoutDueAt(d.deliveredAt ?? now, sales);
+    if (isNewSeller(sales) && now < payDay) {
+      if (d.chargeback === "open" || d.chargeback === "lost") {
+        throw new DealError("The buyer's bank is disputing this payment, so Yabe can't pay it out yet.");
+      }
+      // A new seller's payout waits even when the buyer is happy. The deal is done
+      // for the buyer: no problem can be reported after this.
+      // Confirmed before the carrier's scan: the buyer has it, so it counts as delivered now.
+      const deliveredAt = d.deliveredAt ?? now;
+      await tx
+        .update(deal)
+        .set({ stage: "delivered", deliveredAt, receiptConfirmedAt: now, updatedAt: now })
+        .where(eq(deal.id, d.id));
+      await note(tx, d.id, `${buyer} confirmed it's as described.${newSellerLine(sales, payDay)}`);
+      await emailDealParty(
+        tx,
+        d.id,
+        "seller",
+        `${buyer} confirmed it's as described`,
+        `${buyer} confirmed it's as described.${newSellerLine(sales, payDay)}`,
+      );
+      return;
+    }
+    await releaseToSeller(tx, d.id, `${buyer} confirmed it's as described.`);
   });
 }
 
@@ -1213,22 +1267,35 @@ async function dealForCharge(chargeId: string, paymentIntentId: string | null) {
   return p ?? null;
 }
 
-/** Webhook: charge.dispute.created. Holds any payout and tells staff. */
+/** Webhook: charge.dispute.created. Holds any payout, drafts the evidence in Stripe, and tells staff. */
 export async function onChargebackOpened(dispute: Stripe.Dispute) {
   const pi = typeof dispute.payment_intent === "string" ? dispute.payment_intent : (dispute.payment_intent?.id ?? null);
   const charge = typeof dispute.charge === "string" ? dispute.charge : dispute.charge.id;
   const p = await dealForCharge(charge, pi);
   if (!p) return;
+  // Fill in Stripe's evidence form from the deal (not submitted: staff check it and press Submit).
+  let drafted = false;
+  try {
+    await getStripe().disputes.update(dispute.id, { evidence: await chargebackEvidence(p.dealId), submit: false });
+    drafted = true;
+  } catch (e) {
+    console.error(`Couldn't draft evidence for chargeback ${dispute.id}`, e);
+  }
   await db.transaction(async (tx) => {
-    await tx.update(deal).set({ chargeback: "open", updatedAt: new Date() }).where(eq(deal.id, p.dealId));
+    await tx
+      .update(deal)
+      .set({ chargeback: "open", chargebackDisputeId: dispute.id, chargebackOutcome: null, updatedAt: new Date() })
+      .where(eq(deal.id, p.dealId));
     await emailAdmins(
       tx,
       "Chargeback on a Yabe deal",
       `The buyer's bank is disputing a ${formatMoney(dispute.amount)} charge (reason: ${dispute.reason}). ` +
         (p.transferId
-          ? "The seller was already paid, so Stripe takes this from Yabe's balance if the bank sides with the buyer."
+          ? "The seller was already paid, so Stripe takes this from Yabe's balance if the bank sides with the buyer. If the seller turns out to be at fault, take their payout back from the deal page afterwards."
           : "The seller hasn't been paid, and Yabe now holds the payout until this is settled.") +
-        " Send evidence (chat, photos, tracking) from the Stripe dashboard before Stripe's deadline.",
+        (drafted
+          ? " Yabe filled in the evidence in Stripe (item, address, tracking, the deal's history and chat). Check it and press Submit in Stripe before the deadline."
+          : " Yabe couldn't fill in the evidence in Stripe this time: add it there (chat, photos, tracking) before Stripe's deadline."),
       { href: `/admin/deals/${p.dealId}`, label: "See the deal" },
     );
   });
@@ -1242,14 +1309,153 @@ export async function onChargebackClosed(dispute: Stripe.Dispute) {
   if (!p) return;
   const won = dispute.status === "won" || dispute.status === "warning_closed";
   await db.transaction(async (tx) => {
-    await tx.update(deal).set({ chargeback: won ? "won" : "lost", updatedAt: new Date() }).where(eq(deal.id, p.dealId));
+    await tx
+      .update(deal)
+      .set({ chargeback: won ? "won" : "lost", chargebackDisputeId: dispute.id, updatedAt: new Date() })
+      .where(eq(deal.id, p.dealId));
     await emailAdmins(
       tx,
       `Chargeback ${won ? "won" : "lost"}`,
       won
         ? "The bank sided with Yabe. Any held payout goes out on the next daily run."
-        : "The bank sided with the buyer. Their money was returned to them, so don't pay this seller unless you decide otherwise.",
+        : p.transferId
+          ? "The bank sided with the buyer, and the seller was already paid. Decide on the deal page: if the seller was at fault, Yabe takes their payout back; if they did everything right, Yabe takes the loss."
+          : "The bank sided with the buyer. Their money was returned to them, so don't pay this seller unless you decide otherwise.",
       { href: `/admin/deals/${p.dealId}`, label: "See the deal" },
+    );
+  });
+}
+
+const EVIDENCE_TEXT_LIMIT = 19_000; // Stripe allows 20,000 characters
+
+/** The deal's facts, in the shape of Stripe's dispute evidence form. */
+async function chargebackEvidence(dealId: string): Promise<Stripe.DisputeUpdateParams.Evidence> {
+  const [d] = await db.select().from(deal).where(eq(deal.id, dealId));
+  const [l] = await db.select().from(listing).where(eq(listing.id, d.listingId));
+  const people = await db.select({ id: user.id, name: user.name, email: user.email }).from(user).where(inArray(user.id, [d.buyerId, d.sellerId]));
+  const buyer = people.find((u) => u.id === d.buyerId);
+  const seller = people.find((u) => u.id === d.sellerId);
+  const ships = await db.select().from(shipment).where(eq(shipment.dealId, dealId)).orderBy(asc(shipment.createdAt));
+  const out = ships.find((s) => !s.isReturn);
+  const chat = await db
+    .select({ senderId: message.senderId, body: message.body, photo: message.photoKey, at: message.createdAt })
+    .from(message)
+    .where(eq(message.dealId, dealId))
+    .orderBy(asc(message.createdAt), asc(message.id));
+  const day = (t: Date | null) => (t ? t.toISOString().slice(0, 10) : null);
+  const stamp = (t: Date | null) => (t ? t.toISOString().replace("T", " ").slice(0, 16) + " UTC" : "not yet");
+  const who = (id: string | null) => (id === null ? "Yabe" : id === d.buyerId ? `Buyer (${buyer?.name})` : `Seller (${seller?.name})`);
+  const a = d.shipTo;
+  const address = a ? [a.name, a.street1, a.street2, `${a.city}, ${a.state} ${a.zip}`].filter(Boolean).join(", ") : null;
+
+  const timeline = [
+    `Yabe deal ${d.id}. The buyer posted a wanted listing for "${l.title}" and agreed on ${formatMoney(d.priceCents)} with the seller in Yabe's chat.`,
+    `Buyer confirmed the deal: ${stamp(d.buyerConfirmedAt)}. Buyer paid: ${stamp(d.paidAt)}.`,
+    isPickupOnly(l.category)
+      ? `Local pickup. Seller marked it handed over: ${stamp(d.shippedAt)}. Buyer confirmed the pickup (or the ${PICKUP_AUTO_CONFIRM_DAYS}-day confirm window passed): ${stamp(d.deliveredAt)}.`
+      : `Shipped with a Yabe prepaid label to the buyer's checkout address: ${stamp(d.shippedAt)}. ` +
+        (out ? `${out.carrier} tracking ${out.trackingNumber}, status "${out.trackingStatus ?? "unknown"}"${out.signatureRequired ? ", signature required on delivery" : ""}. ` : "") +
+        `Delivered: ${stamp(d.deliveredAt)}.`,
+    d.receiptConfirmedAt ? `The buyer confirmed in Yabe that the item was as described: ${stamp(d.receiptConfirmedAt)}.` : "",
+    `Yabe's terms give the buyer ${DISPUTE_WINDOW_DAYS} days after delivery to report a problem to Yabe for a refund. ` +
+      (d.stage === "completed" ? "The buyer did not report a problem in Yabe; the seller was paid." : `The deal is now "${d.stage}".`),
+    "",
+    "Deal chat between buyer and seller:",
+  ]
+    .filter((x) => x !== "")
+    .join("\n");
+  let transcript = chat.map((m) => `[${stamp(m.at)}] ${who(m.senderId)}: ${m.body ?? ""}${m.photo ? " [sent a photo]" : ""}`).join("\n");
+  if (timeline.length + transcript.length > EVIDENCE_TEXT_LIMIT) {
+    transcript = transcript.slice(0, EVIDENCE_TEXT_LIMIT - timeline.length - 40) + "\n[chat shortened]";
+  }
+
+  return {
+    product_description: `${l.title} (${l.category}, condition: ${l.condition}). A physical item sold between two members of Yabe, an online marketplace, for ${formatMoney(d.priceCents)} plus shipping and Yabe's buyer protection fee.`,
+    customer_name: a?.name ?? buyer?.name,
+    customer_email_address: buyer?.email,
+    ...(address ? { shipping_address: address, billing_address: address } : {}),
+    ...(out ? { shipping_carrier: out.carrier, shipping_tracking_number: out.trackingNumber } : {}),
+    ...(day(d.shippedAt) ? { shipping_date: day(d.shippedAt)! } : {}),
+    refund_policy_disclosure: `Shown on yabeshop.com/terms, which the buyer accepted: the buyer has ${DISPUTE_WINDOW_DAYS} days after delivery to report a problem in Yabe, and Yabe refunds the buyer if the item is not as described or never arrives.`,
+    uncategorized_text: `${timeline}\n${transcript}`,
+  };
+}
+
+/** What staff decide after a lost chargeback on a deal whose seller was already paid. */
+export type ChargebackOutcome = "recovered" | "absorbed";
+
+/**
+ * The buyer's bank won a chargeback and the seller was already paid. If the
+ * seller was at fault, Yabe takes the payout back from the seller's Stripe
+ * account (a transfer reversal). If Stripe can't (for example the account is
+ * closed), the amount is owed from the seller's later payouts instead. If the
+ * seller did everything right, Yabe takes the loss.
+ */
+export async function settleLostChargeback(dealId: string, staffId: string, outcome: ChargebackOutcome, explanation: string) {
+  await db.transaction(async (tx) => {
+    const { d } = await lockDeal(tx, dealId, null);
+    if (staffId === d.buyerId || staffId === d.sellerId) throw new DealError("You're on this deal, so another staff member has to decide.");
+    if (d.chargeback !== "lost") throw new DealError("There's no lost chargeback on this deal.");
+    if (d.chargebackOutcome) throw new DealError("This chargeback was already settled.");
+    const [p] = await tx.select().from(payment).where(and(eq(payment.dealId, d.id), isNotNull(payment.transferId)));
+    if (!p?.transferId) throw new DealError("The seller wasn't paid for this deal, so there's nothing to take back. End the deal instead.");
+    const paid = p.payoutCents ?? 0;
+    const now = new Date();
+    const seller = await nameOf(tx, d.sellerId);
+
+    if (outcome === "absorbed") {
+      await tx.update(deal).set({ chargebackOutcome: "absorbed", updatedAt: now }).where(eq(deal.id, d.id));
+      await note(tx, d.id, `Yabe reviewed the chargeback and decided ${seller} did everything right, so ${seller} keeps the payout. ${explanation}`);
+      return;
+    }
+
+    let recovered = 0;
+    let owed = 0;
+    try {
+      const reversal = await getStripe().transfers.createReversal(
+        p.transferId,
+        { amount: paid, metadata: { deal_id: d.id, reason: "lost_chargeback" } },
+        { idempotencyKey: `chargeback-clawback-${d.id}` },
+      );
+      recovered = reversal.amount;
+      await bookSellerClawback(tx, { dealId: d.id, reversalId: reversal.id, amountCents: reversal.amount });
+    } catch (e) {
+      // Stripe couldn't take it from the seller's account: they owe it from later payouts.
+      console.error(`Transfer reversal failed for deal ${d.id}`, e);
+      const [row] = await tx
+        .insert(sellerCharge)
+        .values({ sellerId: d.sellerId, dealId: d.id, amountCents: paid, reason: "Payout taken back after a lost card chargeback" })
+        .onConflictDoNothing()
+        .returning({ id: sellerCharge.id });
+      if (!row) {
+        throw new DealError("Stripe couldn't take the payout back, and this deal already has a fee on the seller. Settle it by hand in Stripe.");
+      }
+      owed = paid;
+      await raiseIssue(
+        tx,
+        `clawback-failed:${d.id}`,
+        `Stripe couldn't take ${formatMoney(paid)} back from the seller after a lost chargeback (${e instanceof Error ? e.message : String(e)}). It's now owed from their later payouts.`,
+        { dealId: d.id, stripeId: p.transferId },
+      );
+    }
+    await tx
+      .update(deal)
+      .set({ chargebackOutcome: "recovered", chargebackRecoveredCents: recovered, updatedAt: now })
+      .where(eq(deal.id, d.id));
+    const what = recovered
+      ? `${formatMoney(recovered)} was taken back from ${seller}'s payout account`
+      : `${seller} owes ${formatMoney(owed)}, which comes out of their next payouts`;
+    await note(tx, d.id, `The buyer's bank refunded the buyer, and Yabe decided the seller was at fault: ${what}. ${explanation}`);
+    await emailDealParty(
+      tx,
+      d.id,
+      "seller",
+      "Your payout was taken back after a chargeback",
+      `The buyer's bank refunded the buyer for this deal, and Yabe reviewed it and found the problem was on the seller's side. ` +
+        (recovered
+          ? `So Yabe took back the ${formatMoney(recovered)} it paid you for this sale, from your payout account.`
+          : `So you owe the ${formatMoney(owed)} Yabe paid you for this sale. It comes out of your next payouts.`) +
+        `\n\n${explanation}\n\nIf you think this is wrong, reply in the deal chat or contact Yabe.`,
     );
   });
 }
@@ -1394,9 +1600,15 @@ export async function releaseDuePayouts(now = new Date()) {
     try {
       await db.transaction(async (tx) => {
         const { d, facts } = await lockDeal(tx, id, null);
-        if (!autoReleaseDue(facts, now)) return;
+        const sales = await sellerPaidSales(tx, d.sellerId);
+        if (!autoReleaseDue(facts, sales, now)) return;
         if (d.chargeback === "open" || d.chargeback === "lost") return; // staff decide
-        await releaseToSeller(tx, id, `${DISPUTE_WINDOW_DAYS} days passed with no problem reported.`);
+        const why = d.receiptConfirmedAt
+          ? `The buyer confirmed it's as described, and the ${NEW_SELLER_PAYOUT_DAYS}-day wait for new sellers is over.`
+          : isNewSeller(sales)
+            ? `${NEW_SELLER_PAYOUT_DAYS} days passed since delivery with no problem reported.`
+            : `${DISPUTE_WINDOW_DAYS} days passed with no problem reported.`;
+        await releaseToSeller(tx, id, why);
         released++;
       });
     } catch (e) {
@@ -1450,7 +1662,9 @@ export async function runDailyJobs(now = new Date()) {
 
 /** Test mode only: pretend the dispute window has passed for one deal, then release it. */
 export async function skipDisputeWindow(dealId: string) {
-  const past = new Date(Date.now() - (DISPUTE_WINDOW_DAYS * 24 + 1) * 60 * 60 * 1000);
+  // Past the new-seller wait too, so test deals pay out whoever the seller is.
+  const days = Math.max(DISPUTE_WINDOW_DAYS, NEW_SELLER_PAYOUT_DAYS);
+  const past = new Date(Date.now() - (days * 24 + 1) * 60 * 60 * 1000);
   await db
     .update(deal)
     .set({ deliveredAt: past })

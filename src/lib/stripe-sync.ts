@@ -25,6 +25,8 @@ const sourceId = (bt: Bt) => (typeof bt.source === "string" ? bt.source : (bt.so
 const isCharge = (bt: Bt) => bt.type === "charge" || bt.type === "payment";
 const isRefund = (bt: Bt) => bt.type === "refund" || bt.type === "payment_refund";
 const isTransfer = (bt: Bt) => bt.type === "transfer";
+/** Money taken back from a seller's account (a transfer reversal). */
+const isReversal = (bt: Bt) => bt.type === "transfer_refund";
 
 /** The key Yabe's own record of this movement would have. Null when only Stripe records it. */
 function appKey(bt: Bt) {
@@ -33,6 +35,9 @@ function appKey(bt: Bt) {
   if (isCharge(bt)) return `payment:${src}`;
   if (isRefund(bt)) return `refund:${src}`;
   if (isTransfer(bt)) return `transfer:${src}`;
+  // Yabe takes a payout back after a lost chargeback; anything else that reverses a
+  // transfer is booked from Stripe's figures below.
+  if (isReversal(bt) && src?.startsWith("trr_")) return `reversal:${src}`;
   return null;
 }
 
@@ -173,7 +178,9 @@ async function runSync(now: Date): Promise<SyncResult> {
             ? `A ${formatMoney(bt.amount)} card payment arrived in Stripe that no Yabe deal recorded.`
             : isRefund(bt)
               ? `A ${formatMoney(-bt.amount)} refund was made in Stripe that Yabe didn't make (for example from the Stripe dashboard). The buyer has the money: settle the deal in Yabe by hand so the seller isn't paid too.`
-              : `A ${formatMoney(-bt.amount)} transfer to a seller left Stripe that no Yabe deal recorded.`;
+              : isReversal(bt)
+                ? `${formatMoney(bt.amount)} came back from a seller's account (a transfer reversal) that Yabe didn't make, for example from the Stripe dashboard. Check whether the seller still needs paying.`
+                : `A ${formatMoney(-bt.amount)} transfer to a seller left Stripe that no Yabe deal recorded.`;
           if (await book(tx, { key: k, kind: "unmatched", stripeId: src, lines: [line(ACCOUNTS.stripe, bt.amount), line(ACCOUNTS.suspense, -bt.amount)], memo: what, occurredAt: at })) recorded++;
           if (await raiseIssue(tx, `unmatched:${k}`, what, { stripeId: src })) newIssues++;
         } else if (own.kind !== "unmatched" && own.stripeCents !== bt.amount) {
@@ -220,11 +227,11 @@ async function runSync(now: Date): Promise<SyncResult> {
   const own = await db
     .select()
     .from(moneyEntry)
-    .where(and(inArray(moneyEntry.kind, ["payment", "refund", "deal_closed"]), gte(moneyEntry.occurredAt, from), lte(moneyEntry.occurredAt, coveredTo)));
+    .where(and(inArray(moneyEntry.kind, ["payment", "refund", "deal_closed", "seller_clawback"]), gte(moneyEntry.occurredAt, from), lte(moneyEntry.occurredAt, coveredTo)));
   for (const e of own) {
     if (!e.stripeId || e.stripeCents === 0) continue;
     if (!sources.has(e.stripeId)) {
-      await issue(`missing:${e.key}`, `Yabe recorded a ${formatMoney(Math.abs(e.stripeCents))} ${e.kind === "payment" ? "payment" : e.kind === "refund" ? "refund" : "seller transfer"} that Stripe doesn't show.`, {
+      await issue(`missing:${e.key}`, `Yabe recorded a ${formatMoney(Math.abs(e.stripeCents))} ${e.kind === "payment" ? "payment" : e.kind === "refund" ? "refund" : e.kind === "seller_clawback" ? "payout taken back from a seller" : "seller transfer"} that Stripe doesn't show.`, {
         dealId: e.dealId,
         stripeId: e.stripeId,
       });

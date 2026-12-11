@@ -58,6 +58,10 @@ export type DealView = {
   /** What the buyer actually paid, sales tax included, once they've paid. Null before that. */
   paidTotalCents: number | null;
   paidTaxCents: number | null;
+  /** The buyer said it's as described while a new seller's payout waits. */
+  receiptConfirmed: boolean;
+  /** Sales the seller has been paid for (new sellers' payouts wait longer). */
+  sellerPaidSales: number;
   role: Role;
 };
 
@@ -76,6 +80,8 @@ const dealColumns = {
   buyerConfirmedAt: deal.buyerConfirmedAt,
   sellerConfirmedAt: deal.sellerConfirmedAt,
   sellerPayoutsReady: sellerUser.payoutsEnabled,
+  sellerPaidSales: sellerUser.paidSales,
+  receiptConfirmedAt: deal.receiptConfirmedAt,
   counterCents: deal.counterCents,
   shippingCents: deal.shippingCents,
   paidAt: deal.paidAt,
@@ -109,9 +115,10 @@ function dealQuery(q: Pick<Tx, "select"> = db) {
 }
 
 function toView(r: Awaited<ReturnType<typeof dealQuery>>[number], userId: string): DealView {
-  const { buyerConfirmedAt, sellerConfirmedAt, ...rest } = r;
+  const { buyerConfirmedAt, sellerConfirmedAt, receiptConfirmedAt, ...rest } = r;
   return {
     ...rest,
+    receiptConfirmed: receiptConfirmedAt !== null,
     buyerConfirmed: buyerConfirmedAt !== null,
     sellerConfirmed: sellerConfirmedAt !== null,
     role: r.buyerId === userId ? "buyer" : "seller",
@@ -216,6 +223,7 @@ export async function lockDeal(tx: Tx, dealId: string, userId: string | null) {
     paidAt: d.paidAt,
     deliveredAt: d.deliveredAt,
     counterCents: d.counterCents,
+    receiptConfirmed: d.receiptConfirmedAt !== null,
   };
   const role: Role = d.buyerId === userId ? "buyer" : "seller";
   return { d, facts, role };

@@ -44,6 +44,11 @@ export const user = pgTable("user", {
   shipFrom: jsonb("ship_from").$type<Address>(),
   /** Set by Yabe staff. A suspended account is signed out and can't sign in. */
   suspendedAt: timestamp("suspended_at"),
+  /**
+   * Sales this person has been paid for as a seller. A seller's first few payouts
+   * wait longer (NEW_SELLER_SALES in rules.ts), in case a card turns out to be stolen.
+   */
+  paidSales: integer("paid_sales").notNull().default(0),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -217,6 +222,20 @@ export const deal = pgTable(
     payoutFailures: integer("payout_failures").notNull().default(0),
     /** The buyer's bank disputed the card charge: "open", "won" or "lost". Payouts wait while open or lost. */
     chargeback: text("chargeback"),
+    /** Stripe's id for that chargeback (du_...), for the staff link to Stripe. */
+    chargebackDisputeId: text("chargeback_dispute_id"),
+    /**
+     * After a lost chargeback on a deal whose seller was already paid, what staff decided:
+     * "recovered" (seller at fault, payout taken back) or "absorbed" (Yabe takes the loss).
+     */
+    chargebackOutcome: text("chargeback_outcome"),
+    /** What was taken back from the seller after a lost chargeback, in cents. */
+    chargebackRecoveredCents: integer("chargeback_recovered_cents"),
+    /**
+     * The buyer said it's as described, but the seller is new so the payout waits
+     * (NEW_SELLER_PAYOUT_DAYS). No problem can be reported after this.
+     */
+    receiptConfirmedAt: timestamp("receipt_confirmed_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -591,7 +610,7 @@ export const moneyEntry = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** What makes the event unique, like "payment:ch_123" or "close:<deal id>". Stops double-recording. */
     key: text("key").notNull().unique(),
-    /** payment, refund, deal_closed, card_fee, stripe_fee, chargeback, chargeback_won, bank_payout, bank_payout_failed, transfer_reversal, other */
+    /** payment, refund, deal_closed, card_fee, stripe_fee, chargeback, chargeback_won, bank_payout, bank_payout_failed, transfer_reversal, seller_clawback, other */
     kind: text("kind").notNull(),
     /** No foreign key on purpose: the books outlive anything deleted from the site. */
     dealId: uuid("deal_id"),

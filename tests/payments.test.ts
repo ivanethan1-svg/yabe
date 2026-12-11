@@ -118,8 +118,14 @@ const fakeStripe = {
     list: record("transfers.list", (params) => ({
       data: transfersMade.filter((t) => t.transfer_group === (params as { transfer_group: string }).transfer_group),
     })),
+    createReversal: record("transfers.createReversal", (id, params) => {
+      if (reversalFails) throw new Error("No such destination account");
+      return { id: `trr_for_${id}`, amount: (params as { amount: number }).amount, transfer: id };
+    }),
   },
+  disputes: { update: record("disputes.update", (id) => ({ id })) },
 };
+let reversalFails = false;
 // Webhooks send emails "after the response"; in tests, right away.
 vi.mock("next/server", async (orig) => ({ ...(await orig<object>()), after: (fn: () => unknown) => void fn() }));
 vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
@@ -181,6 +187,7 @@ const called = (m: string) => calls.filter((c) => c.method === m);
 
 beforeEach(async () => {
   calls.length = 0;
+  reversalFails = false;
   chargedOn.clear();
   refundedOn.clear();
   transfersMade = [];
@@ -196,7 +203,8 @@ beforeEach(async () => {
   );
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
-    { id: "jordan", name: "Jordan", email: "jordan@example.com", stripeAccountId: "acct_jordan", payoutsEnabled: true },
+    // An established seller: past the new-seller payout wait (tested on its own below).
+    { id: "jordan", name: "Jordan", email: "jordan@example.com", stripeAccountId: "acct_jordan", payoutsEnabled: true, paidSales: 3 },
     { id: "staff", name: "Sam", email: "staff@yabe.test" },
   ]);
 });
@@ -909,6 +917,132 @@ describe("card chargebacks", () => {
   });
 });
 
+describe("chargebacks after the seller was paid", () => {
+  async function lostAfterPayout() {
+    const { sendMessage } = await import("@/lib/deals");
+    const { dealId, sessionId } = await paidDeal();
+    await sendMessage(dealId, "jordan", { body: "Shipping it today" });
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    const cb = { id: "du_1", charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}`, amount: 115_00, reason: "product_not_received", status: "needs_response" };
+    await payments.onChargebackOpened(cb as never);
+    await payments.onChargebackClosed({ ...cb, status: "lost" } as never);
+    calls.length = 0;
+    return { dealId, sessionId };
+  }
+  const dealRow = async (id: string) => (await db.select().from(deal).where(eq(deal.id, id)))[0];
+
+  it("fills in Stripe's evidence form from the deal, without submitting it", async () => {
+    const { sendMessage } = await import("@/lib/deals");
+    const { dealId, sessionId } = await paidDeal();
+    await sendMessage(dealId, "maya", { body: "Can you ship by Friday?" });
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.onChargebackOpened({ id: "du_7", charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}`, amount: 115_00, reason: "fraudulent", status: "needs_response" } as never);
+    const [id, params] = called("disputes.update")[0].args as [string, { submit: boolean; evidence: Record<string, string> }];
+    expect(id).toBe("du_7");
+    expect(params.submit).toBe(false);
+    expect(params.evidence).toMatchObject({ shipping_carrier: "USPS", shipping_tracking_number: "9400111899223", customer_email_address: "maya@example.com" });
+    expect(params.evidence.uncategorized_text).toMatch(/Buyer \(Maya\): Can you ship by Friday\?/);
+    expect(params.evidence.uncategorized_text).toMatch(/Delivered: \d{4}-/);
+    expect((await dealRow(dealId)).chargebackDisputeId).toBe("du_7");
+  });
+
+  it("seller at fault: takes the payout back from the seller's Stripe account and books it", async () => {
+    const admin = await import("@/lib/admin");
+    const { dealId } = await lostAfterPayout();
+    expect((await admin.needsAttention()).map((a) => a.id)).toEqual([dealId]);
+    await payments.settleLostChargeback(dealId, "staff", "recovered", "The box arrived empty, per the carrier's weight.");
+    const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
+    expect(called("transfers.createReversal")[0].args.slice(0, 2)).toEqual([p.transferId, { amount: 92_00, metadata: { deal_id: dealId, reason: "lost_chargeback" } }]);
+    expect(await dealRow(dealId)).toMatchObject({ chargebackOutcome: "recovered", chargebackRecoveredCents: 92_00 });
+    const [e] = await db.select().from(moneyEntry).where(eq(moneyEntry.kind, "seller_clawback"));
+    expect(e).toMatchObject({ key: `reversal:trr_for_${p.transferId}`, stripeCents: 92_00 });
+    expect(await admin.needsAttention()).toEqual([]);
+    await expect(payments.settleLostChargeback(dealId, "staff", "recovered", "Trying a second time here.")).rejects.toThrow(/already settled/);
+    expect(called("transfers.createReversal")).toHaveLength(1);
+  });
+
+  it("if Stripe can't take it back, the seller owes it from later payouts and staff are told", async () => {
+    const { dealId } = await lostAfterPayout();
+    reversalFails = true;
+    await payments.settleLostChargeback(dealId, "staff", "recovered", "Seller sent a fake, per the photos.");
+    const [c] = await db.select().from(sellerCharge).where(eq(sellerCharge.dealId, dealId));
+    expect(c).toMatchObject({ sellerId: "jordan", amountCents: 92_00 });
+    expect((await db.select().from(moneyIssue)).map((i) => i.key)).toEqual([`clawback-failed:${dealId}`]);
+    expect(await dealRow(dealId)).toMatchObject({ chargebackOutcome: "recovered", chargebackRecoveredCents: 0 });
+  });
+
+  it("seller did everything right: Yabe takes the loss and nothing is taken back", async () => {
+    const { dealId } = await lostAfterPayout();
+    await payments.settleLostChargeback(dealId, "staff", "absorbed", "Tracking and signature show it arrived.");
+    expect(called("transfers.createReversal")).toHaveLength(0);
+    expect((await dealRow(dealId)).chargebackOutcome).toBe("absorbed");
+  });
+
+  it("only after a lost chargeback, and not by staff on the deal", async () => {
+    const { dealId } = await paidDeal();
+    await expect(payments.settleLostChargeback(dealId, "staff", "recovered", "No chargeback here at all.")).rejects.toThrow(/no lost chargeback/);
+    await expect(payments.settleLostChargeback(dealId, "jordan", "absorbed", "I'm the seller on this.")).rejects.toThrow(/another staff member/);
+  });
+});
+
+describe("new sellers", () => {
+  beforeEach(async () => {
+    await db.update(user).set({ paidSales: 0 }).where(eq(user.id, "jordan"));
+  });
+
+  it("are paid 7 days after delivery, even when the buyer confirms sooner", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    expect(called("transfers.createReversal")).toHaveLength(0);
+    expect(called("transfers.create")).toHaveLength(0);
+    expect(await stage(dealId)).toBe("delivered");
+    const view = (await getDealForUser(dealId, "maya"))!;
+    expect(view.receiptConfirmed).toBe(true);
+    await expect(payments.reportProblem(dealId, "maya", "Changed my mind about it")).rejects.toThrow(/confirmed it's as described/);
+    await expect(payments.confirmReceipt(dealId, "maya")).rejects.toThrow(/already confirmed/);
+    expect((await payments.releaseDuePayouts(later(4))).released).toBe(0);
+    expect((await payments.releaseDuePayouts(later(8))).released).toBe(1);
+    expect(called("transfers.create")).toHaveLength(1);
+    const [j] = await db.select().from(user).where(eq(user.id, "jordan"));
+    expect(j.paidSales).toBe(1);
+  });
+
+  it("buyer can still report a problem within 3 days while the payout waits", async () => {
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    expect((await payments.releaseDuePayouts(later(4))).released).toBe(0);
+    await payments.reportProblem(dealId, "maya", "It's the wrong colorway");
+    expect(await stage(dealId)).toBe("disputed");
+  });
+
+  it("after 3 paid sales, the normal 3 days apply", async () => {
+    await db.update(user).set({ paidSales: 3 }).where(eq(user.id, "jordan"));
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    expect((await payments.releaseDuePayouts(later(4))).released).toBe(1);
+  });
+});
+
+describe("card check over $500", () => {
+  it("asks the buyer's bank to confirm the card on high-value deals only", async () => {
+    const small = await confirmedDeal();
+    await payments.startCheckout(small.dealId, "maya", "https://yabe.test");
+    expect(called("sessions.create")[0].args[0]).not.toHaveProperty("payment_method_options");
+    await db.update(listing).set({ status: "closed" }).where(eq(listing.id, small.listingId));
+    const big = await confirmedDeal();
+    await db.update(deal).set({ priceCents: 600_00 }).where(eq(deal.id, big.dealId));
+    await payments.startCheckout(big.dealId, "maya", "https://yabe.test");
+    expect(called("sessions.create")[1].args[0]).toMatchObject({ payment_method_options: { card: { request_three_d_secure: "any" } } });
+  });
+});
+
 describe("suspending a member", () => {
   it("signs them out, blocks sign-in and takes their listings down", async () => {
     const admin = await import("@/lib/admin");
@@ -1254,6 +1388,24 @@ describe("checking the books against Stripe", () => {
     expect(r.difference).toBe(0);
     const [issue] = await db.select().from(moneyIssue);
     expect(issue.message).toMatch(/refund was made in Stripe that Yabe didn't make/);
+  });
+
+  it("matches a payout Yabe took back from a seller after a lost chargeback", async () => {
+    const { p, sessionId } = await completedSale();
+    const cb = { id: "du_2", charge: `ch_for_${sessionId}`, payment_intent: `pi_for_${sessionId}`, amount: p.totalCents, reason: "fraudulent", status: "lost" };
+    await payments.onChargebackClosed(cb as never);
+    await payments.settleLostChargeback(p.dealId, "staff", "recovered", "Seller shipped an empty box.");
+    stripeHistory.push(
+      bt("charge", p.totalCents, `ch_for_${sessionId}`, 3_65),
+      bt("transfer", -92_00, p.transferId),
+      bt("adjustment", -p.totalCents, "du_2", 15_00, "dispute"),
+      bt("transfer_refund", 92_00, `trr_for_${p.transferId}`),
+    );
+    settle();
+    const r = await (await sync()).syncStripe(soon());
+    expect(r).toMatchObject({ newIssues: 0, difference: 0 });
+    const kinds = (await db.select().from(moneyEntry)).map((e) => e.kind).sort();
+    expect(kinds).toEqual(["card_fee", "chargeback", "deal_closed", "opening", "payment", "seller_clawback"]);
   });
 
   it("flags money Yabe recorded that Stripe doesn't show", async () => {

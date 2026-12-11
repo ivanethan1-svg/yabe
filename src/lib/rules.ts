@@ -96,6 +96,15 @@ export const SHIPS_TO_COUNTRIES = ["US"] as const;
 /** Days the buyer has to report a problem after delivery, and before the automatic payout. */
 export const DISPUTE_WINDOW_DAYS = 3;
 
+/**
+ * A seller's first few paid sales wait longer before the payout goes out (Ethan, Dec 11).
+ * Stolen cards are usually reported by their owner within a week or two, and the
+ * classic trick is one person buying from themselves with a stolen card to cash it
+ * out as a payout. The buyer's 3-day problem window doesn't change.
+ */
+export const NEW_SELLER_SALES = 3;
+export const NEW_SELLER_PAYOUT_DAYS = 7;
+
 /** DEFAULT: business days the seller has to ship (or hand over) after the buyer pays. */
 export const SHIP_WITHIN_BUSINESS_DAYS = 3;
 

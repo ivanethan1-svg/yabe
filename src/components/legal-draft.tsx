@@ -1,5 +1,5 @@
 /** Shown on the terms and privacy pages until a lawyer has reviewed them. */
-export const LEGAL_UPDATED = "December 10, 2026";
+export const LEGAL_UPDATED = "December 11, 2026";
 
 export function DraftNotice() {
   return (

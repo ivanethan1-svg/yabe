@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, ilike, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
@@ -208,6 +208,8 @@ export async function needsAttention() {
         eq(deal.chargeback, "open"),
         // Lost chargeback on a deal that's still open: staff end it (no second refund).
         and(eq(deal.chargeback, "lost"), inArray(deal.stage, ["paid", "shipped", "delivered", "disputed", "returning"])),
+        // Lost chargeback after the seller was paid: staff decide who carries it.
+        and(eq(deal.chargeback, "lost"), eq(deal.stage, "completed"), isNull(deal.chargebackOutcome)),
         and(isNotNull(deal.lostFlaggedAt), eq(deal.stage, "shipped")),
         and(sql`${deal.payoutFailures} > 0`, eq(deal.stage, "delivered")),
       ),
