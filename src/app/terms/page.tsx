@@ -10,6 +10,8 @@ import {
   HIGH_VALUE_CENTS,
   MAX_PRICE_CENTS,
   MIN_PRICE_CENTS,
+  NEW_SELLER_PAYOUT_DAYS,
+  NEW_SELLER_SALES,
   PAY_WITHIN_HOURS,
   PICKUP_AUTO_CONFIRM_DAYS,
   PICKUP_ONLY_CATEGORIES,
@@ -131,7 +133,16 @@ export default function TermsPage() {
         <li>
           Yabe holds the payment until the deal is finished. The seller is paid the item price minus the seller fee when
           the buyer confirms the item is as described, or automatically {DISPUTE_WINDOW_DAYS} days after delivery if the
-          buyer does not report a problem. Stripe then moves the money to the seller&apos;s bank on its usual schedule.
+          buyer does not report a problem. A seller&apos;s first {NEW_SELLER_SALES} paid sales are paid{" "}
+          {NEW_SELLER_PAYOUT_DAYS} days after delivery instead, even if the buyer confirms sooner. Stripe then moves the
+          money to the seller&apos;s bank on its usual schedule.
+        </li>
+        <li>
+          <b>Card chargebacks:</b> if a buyer&apos;s bank takes a payment back and Yabe finds the seller was at fault (for
+          example, the item wasn&apos;t sent or wasn&apos;t as described), Yabe may take back what it paid the seller for
+          that deal from the seller&apos;s payout account, or out of later payouts. If the seller did everything right
+          (shipped with Yabe&apos;s label to the buyer&apos;s address, as described), Yabe takes the loss. Over{" "}
+          {highValue}, the buyer&apos;s bank may ask the buyer to confirm the card at checkout.
         </li>
         <li>
           Deal only through Yabe. Do not ask for or make payments outside Yabe for a deal that started here. Deals paid

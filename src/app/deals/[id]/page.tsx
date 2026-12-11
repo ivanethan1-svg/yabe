@@ -25,6 +25,8 @@ import {
   currentStep,
   autoRefundDeadline,
   disputeDeadline,
+  isNewSeller,
+  payoutDueAt,
   payDeadline,
   pickupAutoConfirmAt,
   shipDeadline,
@@ -33,7 +35,7 @@ import {
 } from "@/lib/deal-rules";
 import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
 import { BUYER_PROTECTION_LABEL, buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
-import { isHighValue, isPickupOnly, SIGNATURE_FEE_CENTS } from "@/lib/rules";
+import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
@@ -317,6 +319,8 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
     case "delivered": {
       const inTransit = d.stage === "shipped";
       const until = d.deliveredAt ? shortDate(disputeDeadline(d.deliveredAt)) : null;
+      const newSeller = isNewSeller(d.sellerPaidSales);
+      const payDay = d.deliveredAt ? shortDate(payoutDueAt(d.deliveredAt, d.sellerPaidSales)) : null;
       const status = inTransit
         ? pickup
           ? `Handed over · waiting for ${d.buyerName} to confirm the pickup`
@@ -331,9 +335,17 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
                 Print the label again
               </a>
             )}
-            <small className="who">
-              You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : pickup ? "3 days after they confirm the pickup" : "3 days after delivery"} if no problem is reported.
-            </small>
+            {newSeller ? (
+              <small className="who">
+                Your first {NEW_SELLER_SALES} sales on Yabe are paid {NEW_SELLER_PAYOUT_DAYS} days after {pickup ? "the pickup" : "delivery"}
+                {payDay ? `, so this one goes out on ${payDay}` : ""}, as long as no problem is reported.
+                {d.receiptConfirmed && ` ${d.buyerName} already confirmed it's as described.`}
+              </small>
+            ) : (
+              <small className="who">
+                You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : pickup ? "3 days after they confirm the pickup" : "3 days after delivery"} if no problem is reported.
+              </small>
+            )}
             <TestTools d={d} />
           </>,
         );
@@ -361,13 +373,17 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
               {x.trackingUrl ? <a href={x.trackingUrl} target="_blank" rel="noreferrer">{d.trackingNumber}</a> : d.trackingNumber}.
             </p>
           )}
-          <ActionButton
-            action={confirmReceiptAction}
-            fields={fields}
-            className={inTransit && pickup ? "btn ghost wide" : "btn wide"}
-            label={`It's as described, pay ${otherName}`}
-            confirmText={`Release ${formatMoney(d.priceCents)} to ${otherName}? Only do this once you have the item and it's as described.`}
-          />
+          {d.receiptConfirmed ? (
+            <p className="note"><b>You confirmed it&apos;s as described.</b> Thanks! The deal is done on your side.</p>
+          ) : (
+            <ActionButton
+              action={confirmReceiptAction}
+              fields={fields}
+              className={inTransit && pickup ? "btn ghost wide" : "btn wide"}
+              label={`It's as described, pay ${otherName}`}
+              confirmText={`Release ${formatMoney(d.priceCents)} to ${otherName}? Only do this once you have the item and it's as described. You can't report a problem after this.`}
+            />
+          )}
           {canReportProblem(f, "buyer").ok && <ProblemForm dealId={d.id} />}
           <TestTools d={d} />
         </>,
@@ -436,7 +452,7 @@ function TestTools({ d }: { d: DealView }) {
   return d.stage === "shipped" && !isPickupOnly(d.category) ? (
     <ActionButton action={testDeliverAction} fields={fields} className="btn ghost wide" label="Test mode: carrier marks delivered" />
   ) : d.stage === "delivered" ? (
-    <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label="Test mode: skip ahead 3 days" />
+    <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label={`Test mode: skip ahead ${isNewSeller(d.sellerPaidSales) ? NEW_SELLER_PAYOUT_DAYS : 3} days`} />
   ) : null;
 }
 

@@ -92,6 +92,13 @@
       "when": 1796943735570,
       "tag": "0012_reports_and_ai_screening",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796950451014,
+      "tag": "0013_scam_protections",
+      "breakpoints": true
     }
   ]
 }

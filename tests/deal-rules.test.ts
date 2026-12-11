@@ -88,7 +88,25 @@ describe("deadlines", () => {
     const d = { ...talking, stage: "delivered" as const, deliveredAt };
     expect(canReportProblem(d, "buyer", new Date("2026-12-13T11:00:00Z")).ok).toBe(true);
     expect(canReportProblem(d, "buyer", new Date("2026-12-13T13:00:00Z")).ok).toBe(false);
-    expect(autoReleaseDue(d, new Date("2026-12-13T13:00:00Z"))).toBe(true);
+    expect(autoReleaseDue(d, 3, new Date("2026-12-13T13:00:00Z"))).toBe(true);
+  });
+
+  it("a new seller's payout waits 7 days, though the problem window stays 3", async () => {
+    const { canReportProblem, autoReleaseDue, payoutDueAt } = await import("@/lib/deal-rules");
+    const deliveredAt = new Date("2026-12-10T12:00:00Z");
+    const d = { ...talking, stage: "delivered" as const, deliveredAt };
+    expect(canReportProblem(d, "buyer", new Date("2026-12-13T13:00:00Z")).ok).toBe(false);
+    expect(autoReleaseDue(d, 0, new Date("2026-12-13T13:00:00Z"))).toBe(false);
+    expect(autoReleaseDue(d, 2, new Date("2026-12-17T13:00:00Z"))).toBe(true);
+    expect(payoutDueAt(deliveredAt, 0).toISOString()).toBe("2026-12-17T12:00:00.000Z");
+    expect(payoutDueAt(deliveredAt, 3).toISOString()).toBe("2026-12-13T12:00:00.000Z");
+  });
+
+  it("no problem can be reported once the buyer confirmed it's as described", async () => {
+    const { canReportProblem, canReleaseByBuyer } = await import("@/lib/deal-rules");
+    const d = { ...talking, stage: "delivered" as const, deliveredAt: new Date(), receiptConfirmed: true };
+    expect(canReportProblem(d, "buyer").ok).toBe(false);
+    expect(canReleaseByBuyer(d, "buyer").ok).toBe(false);
   });
 });
 

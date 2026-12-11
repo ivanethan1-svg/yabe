@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { staffCancelDealAction } from "@/app/actions";
+import { settleChargebackAction, staffCancelDealAction } from "@/app/actions";
 import { chatOpenToStaff, getDealCase, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { getMessages } from "@/lib/deals";
 import { formatMoney, sellerFaultFee, sellerPayout, withTax } from "@/lib/money";
+import { stripeIsLive } from "@/lib/mode";
 import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { StaffForm } from "../../staff-form";
 import { ResolveForm } from "./resolve-form";
@@ -144,6 +145,54 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
             )}
             {isHighValue(d.priceCents) && <small className="who">Over $500: seller had to send a photo before confirming.</small>}
           </div>
+
+          {d.chargeback && (
+            <div className="panel">
+              <b>Card chargeback: {d.chargeback === "open" ? "the bank is deciding" : d.chargeback === "won" ? "Yabe won" : "the buyer won"}</b>
+              {d.chargebackDisputeId && (
+                <p className="note">
+                  <a href={`https://dashboard.stripe.com/${stripeIsLive() ? "" : "test/"}disputes/${d.chargebackDisputeId}`} target="_blank" rel="noreferrer">
+                    Open it in Stripe
+                  </a>
+                  {d.chargeback === "open" &&
+                    ". Yabe filled in the evidence there from this deal (item, address, tracking, history and chat). Check it, add photos if they help, and press Submit before Stripe's deadline."}
+                </p>
+              )}
+              {d.chargebackOutcome === "recovered" && (
+                <small className="who">
+                  Seller at fault:{" "}
+                  {d.chargebackRecoveredCents
+                    ? `${formatMoney(d.chargebackRecoveredCents)} taken back from their payout account.`
+                    : "what they were paid is owed from their next payouts."}
+                </small>
+              )}
+              {d.chargebackOutcome === "absorbed" && <small className="who">Seller did everything right: Yabe took the loss.</small>}
+              {!party && d.chargeback === "lost" && d.stage === "completed" && !d.chargebackOutcome && paid?.transferId && (
+                <StaffForm
+                  action={settleChargebackAction}
+                  fields={{ dealId: d.id }}
+                  choices={{
+                    name: "outcome",
+                    legend: `The seller was already paid ${formatMoney(paid.payoutCents ?? 0)}. Who was at fault?`,
+                    options: [
+                      {
+                        value: "recovered",
+                        label: `The seller's (didn't ship, not as described, fake): take the ${formatMoney(paid.payoutCents ?? 0)} back from ${c.sellerName}.`,
+                      },
+                      {
+                        value: "absorbed",
+                        label: `Nobody on Yabe (stolen card, buyer lied to their bank): ${c.sellerName} keeps it and Yabe takes the loss.`,
+                      },
+                    ],
+                  }}
+                  text={{ name: "explanation", label: "Explanation (the seller sees this)" }}
+                  label="Settle the chargeback"
+                  danger
+                  confirmText="Settle this chargeback? Taking a payout back can't be undone."
+                />
+              )}
+            </div>
+          )}
 
           {party && !finished && (
             <p className="note">You&apos;re the buyer or seller on this deal, so another staff member has to act on it.</p>

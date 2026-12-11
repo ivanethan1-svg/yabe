@@ -58,7 +58,10 @@ export default async function AdminPage() {
                 <div className="who">
                   {STAGE_LABEL[a.stage]}
                   {a.chargeback === "open" && " · chargeback open"}
-                  {a.chargeback === "lost" && " · chargeback lost: end the deal (no refund is sent)"}
+                  {a.chargeback === "lost" &&
+                    (a.stage === "completed"
+                      ? " · chargeback lost after the seller was paid: decide who carries it"
+                      : " · chargeback lost: end the deal (no refund is sent)")}
                   {a.lostFlaggedAt && a.stage === "shipped" && " · in transit too long, may be lost"}
                   {a.payoutFailures > 0 && a.stage === "delivered" && ` · payout failed ${a.payoutFailures}×`}
                 </div>

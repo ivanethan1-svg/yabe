@@ -155,6 +155,21 @@ export async function bookRefund(tx: Tx, a: { dealId: string; refundId: string; 
   });
 }
 
+/**
+ * Yabe took a seller's payout back after the buyer's bank won a chargeback: the
+ * money returns to Yabe's Stripe balance and makes up part of that loss.
+ */
+export async function bookSellerClawback(tx: Tx, a: { dealId: string; reversalId: string; amountCents: number }) {
+  return book(tx, {
+    key: `reversal:${a.reversalId}`,
+    kind: "seller_clawback",
+    dealId: a.dealId,
+    stripeId: a.reversalId,
+    lines: [dr(ACCOUNTS.stripe, a.amountCents), cr(ACCOUNTS.losses, a.amountCents)],
+    memo: `Seller's payout of ${formatMoney(a.amountCents)} taken back after a lost chargeback`,
+  });
+}
+
 /** What the books still hold for a deal in "Deals in progress". */
 export async function heldForDeal(tx: Tx, dealId: string) {
   const rows = await tx.select({ lines: moneyEntry.lines }).from(moneyEntry).where(eq(moneyEntry.dealId, dealId));

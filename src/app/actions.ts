@@ -22,6 +22,7 @@ import {
   refreshPayoutStatus,
   reportProblem,
   resolveDispute,
+  settleLostChargeback,
   skipDisputeWindow,
   staffCancelDeal,
   startCheckout,
@@ -471,6 +472,22 @@ export async function staffCancelDealAction(_prev: FormState, form: FormData): P
     `/deals/${dealId}`,
     "/",
   ]);
+}
+
+export async function settleChargebackAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const dealId = String(form.get("dealId") ?? "");
+  await requireAdmin(`/admin/deals/${dealId}`);
+  const explanation = staffExplanation(form);
+  if (typeof explanation !== "string") return explanation;
+  const outcome = form.get("outcome");
+  if (outcome !== "recovered" && outcome !== "absorbed") return { error: "Choose who was at fault.", values: formValues(form) };
+  return staffStep(
+    form,
+    `/admin/deals/${dealId}`,
+    { action: outcome === "recovered" ? "Took a payout back after a lost chargeback" : "Absorbed a lost chargeback", target: { type: "deal", id: dealId }, details: { outcome, explanation } },
+    (staffId) => settleLostChargeback(dealId, staffId, outcome, explanation),
+    ["/admin", `/admin/deals/${dealId}`, `/deals/${dealId}`, "/admin/money"],
+  );
 }
 
 export async function suspendMemberAction(_prev: FormState, form: FormData): Promise<FormState> {

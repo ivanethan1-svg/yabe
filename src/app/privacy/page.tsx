@@ -48,7 +48,10 @@ export default function PrivacyPage() {
       <h2>3. Who we share it with</h2>
       <ul>
         <li><b>The other side of your deal:</b> your name, messages and photos. A seller&apos;s shipping label shows the buyer&apos;s address.</li>
-        <li><b>Stripe</b> for payments and seller payouts.</li>
+        <li>
+          <b>Stripe</b> for payments and seller payouts. If a buyer&apos;s bank disputes a charge, Yabe sends the deal&apos;s
+          details (item, delivery address, tracking, chat) through Stripe to the bank as evidence.
+        </li>
         <li><b>Shippo and the shipping carriers</b> (such as USPS and UPS) for labels and tracking.</li>
         <li><b>Service providers that run the site for us:</b> Vercel (hosting and photo storage), Neon (database) and Resend (email).</li>
         <li>
