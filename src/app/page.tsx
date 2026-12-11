@@ -14,13 +14,14 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
     <>
       <div className="head">
         <div>
+          <p className="kicker">The wanted board</p>
           <h1>Wanted right now</h1>
           <p className="sub">
             Buyers post what they want and the price they will pay. Got it? Accept the offer, chat with the buyer,
             and get paid when it arrives.
           </p>
         </div>
-        <Link href="/post" className="btn">Post what you want</Link>
+        <Link href="/post" className="btn accent">Post what you want</Link>
       </div>
 
       <nav className="filters" aria-label="Categories">

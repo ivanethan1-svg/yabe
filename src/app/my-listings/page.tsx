@@ -16,7 +16,7 @@ export default async function MyListingsPage() {
           <h1>Your wanted listings</h1>
           <p className="sub">What you are hunting for, and whether a seller has bitten.</p>
         </div>
-        <Link href="/post" className="btn">Post what you want</Link>
+        <Link href="/post" className="btn accent">Post what you want</Link>
       </div>
       {listings.length === 0 ? (
         <div className="empty">
