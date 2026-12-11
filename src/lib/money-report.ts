@@ -155,6 +155,8 @@ export type FlowInput = {
   labelsThisMonth: { cents: number; count: number };
   /** Sellers already paid this month (Stripe charges $2 each per month). */
   sellersPaidThisMonth: string[];
+  /** What Stripe already held when Yabe's books started (old test money; $0 at launch). */
+  openingCents?: number;
 };
 
 /**
@@ -169,7 +171,8 @@ export function moneyFlow(f: FlowInput) {
   const openTax = f.openDeals.reduce((s, d) => s + d.taxCents, 0);
   // On open deals: Yabe's fees and shipping (earned when the deal finishes, refunded if it falls through) and the tax.
   const notYetYabes = openHeld - forSellers;
-  const yabes = f.stripe.total - openHeld;
+  const opening = f.openingCents ?? 0;
+  const yabes = f.stripe.total - openHeld - opening;
   const toBank = Math.max(0, yabes - STRIPE_CUSHION_CENTS);
   // What the daily payout can send today: only money Stripe has released.
   const today = Math.max(0, Math.min(toBank, f.stripe.available - Math.max(0, openHeld - f.stripe.pending) - STRIPE_CUSHION_CENTS));
@@ -189,6 +192,7 @@ export function moneyFlow(f: FlowInput) {
     inStripe: f.stripe,
     forSellers: { cents: forSellers, deals: f.openDeals.length },
     notYetYabes,
+    opening,
     cushion: STRIPE_CUSHION_CENTS,
     toBank,
     toBankToday: today,
@@ -225,7 +229,8 @@ async function flowInput(stripe: FlowInput["stripe"]): Promise<FlowInput> {
     .select({ cents: sql<number>`coalesce(sum(${payment.taxCents} - ${payment.taxRefundedCents}), 0)::int` })
     .from(payment)
     .where(inArray(payment.status, ["succeeded", "refunded"]));
-  return { stripe, openDeals: open, taxCollected: tax.cents, labelsThisMonth: { cents: labels.cents, count: labels.n }, sellersPaidThisMonth: paid.map((p) => p.sellerId) };
+  const [opening] = await db.select({ cents: moneyEntry.stripeCents }).from(moneyEntry).where(eq(moneyEntry.key, "opening"));
+  return { stripe, openDeals: open, openingCents: opening?.cents ?? 0, taxCollected: tax.cents, labelsThisMonth: { cents: labels.cents, count: labels.n }, sellersPaidThisMonth: paid.map((p) => p.sellerId) };
 }
 
 /** Where the money stands right now, and whether the chain adds up. */
