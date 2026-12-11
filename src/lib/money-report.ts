@@ -1,9 +1,11 @@
 import "server-only";
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { moneyEntry, moneyIssue, payment, shipment, type JournalLine } from "@/db/schema";
+import { deal, moneyEntry, moneyIssue, payment, shipment, type JournalLine } from "@/db/schema";
 import { ACCOUNTS, addDays, bookDay, COST_ACCOUNTS, dayStart, INCOME_ACCOUNTS, type Account } from "./books";
 import { DealError } from "./deals";
+import { sellerPayout } from "./money";
+import { ACTIVE_SELLER_MONTHLY_CENTS, SELLER_PAYOUT_FEE_FIXED_CENTS, SELLER_PAYOUT_FEE_RATE, STRIPE_CUSHION_CENTS } from "./rules";
 import { booksStripeBalance, heldForOpenDeals, lastSync, openIssues, payoutSchedule, stripeBalance } from "./stripe-sync";
 
 // The staff Money report: Yabe's books added up per day, the daily journal entry
@@ -138,6 +140,94 @@ export async function moneyReport(range: Range) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// The money flow: what's in Stripe, whose it is, and what Yabe keeps
+// ---------------------------------------------------------------------------
+
+export type OpenDealMoney = { sellerId: string; priceCents: number; heldCents: number; taxCents: number };
+
+export type FlowInput = {
+  stripe: { available: number; pending: number; total: number };
+  openDeals: OpenDealMoney[];
+  /** Sales tax collected on every deal (minus refunds), from the books. */
+  taxCollected: number;
+  /** Shipping labels bought this month: Shippo bills these to Yabe's card, not Stripe. */
+  labelsThisMonth: { cents: number; count: number };
+  /** Sellers already paid this month (Stripe charges $2 each per month). */
+  sellersPaidThisMonth: string[];
+};
+
+/**
+ * Answers, in order: how much is in Stripe; how much of it is waiting for
+ * sellers; how much is on open deals but not Yabe's yet (its fees and the
+ * tax there); what's left for Yabe's bank, and how much of that can go today;
+ * and what Yabe keeps once the costs still to come are paid.
+ */
+export function moneyFlow(f: FlowInput) {
+  const forSellers = f.openDeals.reduce((s, d) => s + sellerPayout(d.priceCents), 0);
+  const openHeld = f.openDeals.reduce((s, d) => s + d.heldCents, 0);
+  const openTax = f.openDeals.reduce((s, d) => s + d.taxCents, 0);
+  // On open deals: Yabe's fees and shipping (earned when the deal finishes, refunded if it falls through) and the tax.
+  const notYetYabes = openHeld - forSellers;
+  const yabes = f.stripe.total - openHeld;
+  const toBank = Math.max(0, yabes - STRIPE_CUSHION_CENTS);
+  // What the daily payout can send today: only money Stripe has released.
+  const today = Math.max(0, Math.min(toBank, f.stripe.available - Math.max(0, openHeld - f.stripe.pending) - STRIPE_CUSHION_CENTS));
+
+  const finishedTax = Math.max(0, f.taxCollected - openTax);
+  const payoutFees = f.openDeals.reduce((s, d) => s + Math.round(sellerPayout(d.priceCents) * SELLER_PAYOUT_FEE_RATE) + SELLER_PAYOUT_FEE_FIXED_CENTS, 0);
+  const sellers = new Set([...f.sellersPaidThisMonth, ...f.openDeals.map((d) => d.sellerId)]);
+  const monthlySellerFees = sellers.size * ACTIVE_SELLER_MONTHLY_CENTS;
+  const costs = [
+    { label: "Sales tax on finished deals, owed to Texas", cents: finishedTax, note: "Until you file. Wherever it sits, it isn't Yabe's." },
+    { label: `Shipping labels this month (${f.labelsThisMonth.count})`, cents: f.labelsThisMonth.cents, note: "Shippo bills these to Yabe's card." },
+    { label: `Stripe fees for paying sellers out (${f.openDeals.length})`, cents: payoutFees, note: "Estimate: 0.25% + 25¢ per payout." },
+    { label: `Stripe's monthly fee per seller (${sellers.size})`, cents: monthlySellerFees, note: "Estimate: $2 per seller paid this month." },
+  ];
+  const totalCosts = costs.reduce((s, c) => s + c.cents, 0);
+  return {
+    inStripe: f.stripe,
+    forSellers: { cents: forSellers, deals: f.openDeals.length },
+    notYetYabes,
+    cushion: STRIPE_CUSHION_CENTS,
+    toBank,
+    toBankToday: today,
+    costs,
+    totalCosts,
+    keeps: toBank - totalCosts,
+    /** Stripe holds less than open deals need: refunds and seller payouts could fail. */
+    shortfall: Math.max(0, openHeld - f.stripe.total),
+  };
+}
+
+async function flowInput(stripe: FlowInput["stripe"]): Promise<FlowInput> {
+  const open = await db
+    .select({
+      sellerId: deal.sellerId,
+      priceCents: deal.priceCents,
+      heldCents: sql<number>`(${payment.totalCents} - ${payment.refundedCents})::int`,
+      taxCents: sql<number>`(${payment.taxCents} - ${payment.taxRefundedCents})::int`,
+    })
+    .from(payment)
+    .innerJoin(deal, eq(deal.id, payment.dealId))
+    .where(and(eq(payment.status, "succeeded"), isNull(payment.transferId), inArray(deal.stage, ["paid", "shipped", "delivered", "disputed", "returning"])));
+  const monthStart = dayStart(`${bookDay(new Date()).slice(0, 8)}01`);
+  const [labels] = await db
+    .select({ cents: sql<number>`coalesce(sum(${shipment.labelCostCents}), 0)::int`, n: sql<number>`count(*)::int` })
+    .from(shipment)
+    .where(and(gte(shipment.createdAt, monthStart), sql`${shipment.shippoTransactionId} is not null`));
+  const paid = await db
+    .selectDistinct({ sellerId: deal.sellerId })
+    .from(payment)
+    .innerJoin(deal, eq(deal.id, payment.dealId))
+    .where(and(sql`${payment.transferId} is not null`, gte(deal.completedAt, monthStart)));
+  const [tax] = await db
+    .select({ cents: sql<number>`coalesce(sum(${payment.taxCents} - ${payment.taxRefundedCents}), 0)::int` })
+    .from(payment)
+    .where(inArray(payment.status, ["succeeded", "refunded"]));
+  return { stripe, openDeals: open, taxCollected: tax.cents, labelsThisMonth: { cents: labels.cents, count: labels.n }, sellersPaidThisMonth: paid.map((p) => p.sellerId) };
+}
+
 /** Where the money stands right now, and whether the chain adds up. */
 export async function moneyNow() {
   const [totals] = await db
@@ -155,7 +245,13 @@ export async function moneyNow() {
     lastSync(),
     openIssues(),
   ]);
+  const flow = stripe ? moneyFlow(await flowInput(stripe)) : null;
+  // The books only match Stripe once the daily check has run (it sets the opening balance).
+  const checked = Boolean(sync?.coveredTo);
   return {
+    flow,
+    /** null: not checked yet. true: the last check found the books and Stripe agree. */
+    booksMatch: checked ? !issues.some((i) => i.key.startsWith("balance:")) : null,
     dealsInProgress: totals.dip,
     salesTaxOwed: totals.tax,
     suspense: totals.suspense,

@@ -184,3 +184,10 @@ a.row:hover { border-color: var(--ink); }
 .ledger tr.total td { font-weight: 700; border-bottom: 0; }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 24px; }
 .stats .panel strong { display: block; font: 600 24px var(--font-display), Georgia, serif; margin-top: 4px; }
+.flowtable td { padding: 12px 8px; }
+.flowtable td.big { font: 600 22px var(--font-display), Georgia, serif; }
+.flowtable tr.step td { border-top: 1.5px solid var(--ink); }
+.flowtable tr:first-child td { border-top: 0; }
+.flowtable td:first-child { padding-left: 0; }
+.flowtable tr:not(.step) td:first-child { padding-left: 20px; }
+.flowtable tr:last-child td { border-bottom: 0; }

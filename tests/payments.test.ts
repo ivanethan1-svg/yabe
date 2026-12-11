@@ -1372,3 +1372,24 @@ describe("the Money report", () => {
     expect(log).toMatchObject({ staffId: "staff", action: "Downloaded the Business Central journal" });
   });
 });
+
+describe("the money flow on the Money page", () => {
+  it("splits what's in Stripe into sellers', not-yet-Yabe's, the bank's, and what Yabe keeps", async () => {
+    const { moneyFlow } = await import("@/lib/money-report");
+    const f = moneyFlow({
+      stripe: { available: 400_00, pending: 200_00, total: 600_00 },
+      // One open $100 deal: buyer paid $125 incl. $9 tax; seller gets $92.
+      openDeals: [{ sellerId: "jordan", priceCents: 100_00, heldCents: 125_00, taxCents: 9_00 }],
+      taxCollected: 20_00,
+      labelsThisMonth: { cents: 12_00, count: 2 },
+      sellersPaidThisMonth: ["sam"],
+    });
+    expect(f.forSellers).toEqual({ cents: 92_00, deals: 1 });
+    expect(f.notYetYabes).toBe(33_00);
+    expect(f.toBank).toBe(600_00 - 125_00 - 100_00);
+    expect(f.toBankToday).toBe(400_00 - 0 - 100_00); // the deal's money is covered by what's still arriving
+    expect(f.costs.map((c) => c.cents)).toEqual([11_00, 12_00, 48, 4_00]);
+    expect(f.keeps).toBe(f.toBank - (11_00 + 12_00 + 48 + 4_00));
+    expect(f.shortfall).toBe(0);
+  });
+});
