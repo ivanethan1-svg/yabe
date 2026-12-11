@@ -225,6 +225,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             action={confirmAction}
             fields={fields}
             disabled={!verdict.ok}
+            className="btn accent wide"
             label={`Confirm deal at ${formatMoney(d.priceCents)}`}
           />
           {needsPhoto && <small className="who">Over $500: send at least one photo of the item before you confirm.</small>}
@@ -261,7 +262,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       return d.role === "buyer"
         ? stack(
             <>
-              <ActionButton action={payAction} fields={fields} label={`Pay ${formatMoney(total)}`} pendingLabel="Opening secure checkout…" />
+              <ActionButton action={payAction} fields={fields} className="btn accent wide" label={`Pay ${formatMoney(total)}`} pendingLabel="Opening secure checkout…" />
               <small className="who">
                 Secure checkout by Stripe. Yabe holds the money until you have the item.
                 {by && ` Pay by ${by}, or the deal is cancelled.`}

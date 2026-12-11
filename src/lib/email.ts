@@ -49,15 +49,15 @@ export function renderEmail(e: Email) {
   const paragraphs = e.body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
   const url = e.link ? absolute(e.link.href) : null;
   const text = [...paragraphs, ...(url ? [`${e.link!.label}: ${url}`] : []), "— Yabe"].join("\n\n");
-  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f8;font-family:Arial,Helvetica,sans-serif;color:#15172a">
+  const html = `<!doctype html><html><body style="margin:0;background:#f5f1e8;font-family:Arial,Helvetica,sans-serif;color:#1b1a17">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#fff;border-radius:12px;overflow:hidden">
-<tr><td style="background:#1d3fe0;color:#fff;font-size:22px;font-weight:800;padding:16px 24px">yabe</td></tr>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#fffdf8;border:1px solid #d9d0bd;border-radius:6px;overflow:hidden">
+<tr><td style="color:#1b1a17;font-family:Georgia,'Times New Roman',serif;font-size:26px;font-weight:600;padding:16px 24px;border-bottom:3px double #1b1a17">yabe</td></tr>
 <tr><td style="padding:24px;font-size:15px;line-height:1.5">
 ${paragraphs.map((p) => `<p style="margin:0 0 14px">${escapeHtml(p).replace(/\n/g, "<br>")}</p>`).join("\n")}
-${url ? `<p style="margin:20px 0 6px"><a href="${escapeHtml(url)}" style="display:inline-block;background:#1d3fe0;color:#fff;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:8px">${escapeHtml(e.link!.label)}</a></p>` : ""}
+${url ? `<p style="margin:20px 0 6px"><a href="${escapeHtml(url)}" style="display:inline-block;background:#1b1a17;color:#f5f1e8;text-decoration:none;font-weight:700;padding:12px 20px;border-radius:4px">${escapeHtml(e.link!.label)}</a></p>` : ""}
 </td></tr>
-<tr><td style="padding:14px 24px;font-size:12px;color:#6b6f85;border-top:1px solid #eceef4">Yabe · name your price. You get this email because you have an account on Yabe.</td></tr>
+<tr><td style="padding:14px 24px;font-size:12px;color:#5f5a4d;border-top:1px solid #e7dfcd">Yabe · name your price. You get this email because you have an account on Yabe.</td></tr>
 </table></td></tr></table></body></html>`;
   return { text, html };
 }

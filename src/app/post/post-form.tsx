@@ -66,7 +66,7 @@ export function PostForm() {
         Furniture is local pickup only for now. Over $500, sellers must send photos and delivery needs a signature.
         Not allowed on Yabe: {BANNED_ITEMS.join(", ")}.
       </p>
-      <button className="btn" disabled={pending}>{pending ? "Posting…" : "Post to the wanted board"}</button>
+      <button className="btn accent" disabled={pending}>{pending ? "Posting…" : "Post to the wanted board"}</button>
     </form>
   );
 }
