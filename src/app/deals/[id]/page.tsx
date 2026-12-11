@@ -144,7 +144,7 @@ function Steps({ d }: { d: DealView }) {
   const now = currentStep(d);
   return (
     <ol className="steps">
-      {stepsFor(d.priceCents, d.category).map((s, i) => {
+      {stepsFor(d.priceCents, d.category, d.sellerPaidSales).map((s, i) => {
         const done = i < now;
         const extra =
           i === 1 && d.stage === "talking"

@@ -581,7 +581,10 @@ async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date(
   await note(
     tx,
     dealId,
-    `${why} The buyer has ${DISPUTE_WINDOW_DAYS} days to report a problem, until ${until}. After that the seller is paid automatically.`,
+    `${why} The buyer has ${DISPUTE_WINDOW_DAYS} days to report a problem, until ${until}. ` +
+      (isNewSeller(sales)
+        ? `The seller is new on Yabe, so they're paid on ${shortDay(payoutDueAt(now, sales))} if no problem is reported.`
+        : "After that the seller is paid automatically."),
   );
   await emailDealParty(
     tx,
@@ -1272,8 +1275,10 @@ export async function onChargebackOpened(dispute: Stripe.Dispute) {
   const pi = typeof dispute.payment_intent === "string" ? dispute.payment_intent : (dispute.payment_intent?.id ?? null);
   const charge = typeof dispute.charge === "string" ? dispute.charge : dispute.charge.id;
   const p = await dealForCharge(charge, pi);
-  if (!p) return;
-  // Fill in Stripe's evidence form from the deal (not submitted: staff check it and press Submit).
+  // Stripe can send the dispute a second before it confirms the payment. Fail so Stripe sends it again
+  // (an event still failing after an hour shows in the staff System check).
+  if (!p) throw new Error(`Chargeback ${dispute.id}: no Yabe payment recorded for this charge yet`);
+  // Fill in Stripe's evidence form from the deal. Not submitted now: staff can check it, and Stripe submits it on the due date.
   let drafted = false;
   try {
     await getStripe().disputes.update(dispute.id, { evidence: await chargebackEvidence(p.dealId), submit: false });
@@ -1294,7 +1299,7 @@ export async function onChargebackOpened(dispute: Stripe.Dispute) {
           ? "The seller was already paid, so Stripe takes this from Yabe's balance if the bank sides with the buyer. If the seller turns out to be at fault, take their payout back from the deal page afterwards."
           : "The seller hasn't been paid, and Yabe now holds the payout until this is settled.") +
         (drafted
-          ? " Yabe filled in the evidence in Stripe (item, address, tracking, the deal's history and chat). Check it and press Submit in Stripe before the deadline."
+          ? " Yabe filled in the evidence in Stripe (item, address, tracking, the deal's history and chat). Check it in Stripe: Stripe sends it to the bank by itself on the due date, or press Submit sooner."
           : " Yabe couldn't fill in the evidence in Stripe this time: add it there (chat, photos, tracking) before Stripe's deadline."),
       { href: `/admin/deals/${p.dealId}`, label: "See the deal" },
     );
@@ -1306,7 +1311,7 @@ export async function onChargebackClosed(dispute: Stripe.Dispute) {
   const pi = typeof dispute.payment_intent === "string" ? dispute.payment_intent : (dispute.payment_intent?.id ?? null);
   const charge = typeof dispute.charge === "string" ? dispute.charge : dispute.charge.id;
   const p = await dealForCharge(charge, pi);
-  if (!p) return;
+  if (!p) throw new Error(`Chargeback ${dispute.id} closed: no Yabe payment recorded for this charge`);
   const won = dispute.status === "won" || dispute.status === "warning_closed";
   await db.transaction(async (tx) => {
     await tx

@@ -13,7 +13,7 @@ import { ResolveForm } from "./resolve-form";
 export const metadata = { title: "Staff: deal" };
 
 const when = (d: Date | null) =>
-  d ? d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "–";
+  d ? d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" }) : "–";
 
 const DECISION: Record<string, string> = {
   seller: "seller paid",
