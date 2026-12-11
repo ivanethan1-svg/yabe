@@ -1376,14 +1376,15 @@ describe("the Money report", () => {
 describe("the money flow on the Money page", () => {
   it("splits what's in Stripe into sellers', not-yet-Yabe's, the bank's, and what Yabe keeps", async () => {
     const { moneyFlow } = await import("@/lib/money-report");
-    const f = moneyFlow({
+    const input = {
       stripe: { available: 400_00, pending: 200_00, total: 600_00 },
       // One open $100 deal: buyer paid $125 incl. $9 tax; seller gets $92.
       openDeals: [{ sellerId: "jordan", priceCents: 100_00, heldCents: 125_00, taxCents: 9_00 }],
       taxCollected: 20_00,
       labelsThisMonth: { cents: 12_00, count: 2 },
       sellersPaidThisMonth: ["sam"],
-    });
+    };
+    const f = moneyFlow(input);
     expect(f.forSellers).toEqual({ cents: 92_00, deals: 1 });
     expect(f.notYetYabes).toBe(33_00);
     expect(f.toBank).toBe(600_00 - 125_00 - 100_00);
@@ -1391,5 +1392,37 @@ describe("the money flow on the Money page", () => {
     expect(f.costs.map((c) => c.cents)).toEqual([11_00, 12_00, 48, 4_00]);
     expect(f.keeps).toBe(f.toBank - (11_00 + 12_00 + 48 + 4_00));
     expect(f.shortfall).toBe(0);
+    // Old test money from before the books started isn't Yabe's to send.
+    expect(moneyFlow({ ...input, openingCents: 300_00 }).toBank).toBe(600_00 - 125_00 - 300_00 - 100_00);
+  });
+});
+
+describe("resetting test data", () => {
+  it("wipes deals, money and books but keeps accounts; refuses with live Stripe", async () => {
+    const { resetTestData } = await import("@/lib/test-reset");
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await payments.confirmReceipt(dealId, "maya");
+    expect((await db.select().from(moneyEntry)).length).toBeGreaterThan(0);
+
+    const key = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_live_test_only";
+    try {
+      await expect(resetTestData()).rejects.toThrow(/live Stripe/);
+    } finally {
+      process.env.STRIPE_SECRET_KEY = key;
+    }
+    expect((await db.select().from(deal)).length).toBe(1);
+
+    // Stripe's test data was deleted: the seller's account is gone.
+    fakeStripe.v2.core.accounts.retrieve.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("No such account"), { statusCode: 404 });
+    });
+    expect(await resetTestData()).toMatchObject({ payoutsCleared: 1 });
+    for (const t of [deal, listing, payment, moneyEntry, emailOutbox]) expect(await db.select().from(t)).toHaveLength(0);
+    const people = await db.select().from(user);
+    expect(people.map((u) => u.id).sort()).toEqual(["jordan", "maya", "staff"]);
+    expect(people.find((u) => u.id === "jordan")).toMatchObject({ stripeAccountId: null, payoutsEnabled: false });
   });
 });

@@ -58,6 +58,7 @@ import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
 import { resolveMoneyIssue } from "@/lib/money-report";
 import { emailNewIssues, syncStripe } from "@/lib/stripe-sync";
+import { resetTestData } from "@/lib/test-reset";
 import { testToolsOn } from "@/lib/test-tools";
 
 export type FormState = { error?: string; fieldErrors?: FieldErrors; values?: Record<string, string> };
@@ -605,4 +606,19 @@ export async function aiModeAction(_prev: FormState, form: FormData): Promise<Fo
 
 export async function aiBudgetAction(_prev: FormState, form: FormData): Promise<FormState> {
   return staffStep(form, "/admin/reports", { action: "Changed the AI budget", target: { type: "setting", id: "ai_budget_usd" }, details: { budget: String(form.get("budget") ?? "") } }, (staffId) => setAiBudget(staffId, String(form.get("budget") ?? "")), ["/admin", "/admin/reports"]);
+}
+
+export async function resetTestDataAction(_prev: FormState, form: FormData): Promise<FormState> {
+  if (String(form.get("confirm") ?? "").trim() !== "RESET") {
+    return { error: "Type RESET (in capitals) to confirm.", values: formValues(form) };
+  }
+  const done = await staffStep(form, "/admin", { action: "Reset all test data", target: { type: "site", id: "test-data" } }, () => resetTestData(), [
+    "/admin",
+    "/admin/money",
+    "/",
+    "/deals",
+    "/my-listings",
+  ]);
+  if (done.error) return done;
+  redirect("/admin/money?reset=1");
 }

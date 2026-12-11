@@ -3,7 +3,10 @@ import { listDisputes, needsAttention, requireAdmin, type DisputeRow } from "@/l
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { systemCheck } from "@/lib/health";
 import { formatMoney } from "@/lib/money";
+import { resetTestDataAction } from "@/app/actions";
+import { stripeIsLive } from "@/lib/mode";
 import { ModerationNumbers } from "./moderation-numbers";
+import { StaffForm } from "./staff-form";
 
 export const metadata = { title: "Staff" };
 
@@ -70,6 +73,31 @@ export default async function AdminPage() {
       {open.length === 0 ? <div className="empty">Nothing to review. 🎉</div> : <Rows rows={open} />}
       <h3 style={{ margin: "24px 0 12px" }}>Recently settled</h3>
       {resolved.length === 0 ? <div className="empty">None yet.</div> : <Rows rows={resolved} />}
+      {!stripeIsLive() && (
+        <>
+          <h2 style={{ margin: "40px 0 12px" }}>Test mode: start clean</h2>
+          <div className="panel" style={{ maxWidth: 640 }}>
+            <p className="note">
+              Deletes every listing, deal, chat and photo, payment, label record, problem report, member report, queued
+              email, and Yabe&apos;s books, so the site looks like launch day. Member accounts, sign-ins, staff access,
+              settings and the staff activity logs stay. This can&apos;t be undone, and it doesn&apos;t work once Yabe uses
+              live Stripe.
+            </p>
+            <p className="who">
+              To start the Money page at $0 too, delete Stripe&apos;s test data first. Sellers whose Stripe test account is
+              gone then set up payouts again.
+            </p>
+            <StaffForm
+              action={resetTestDataAction}
+              fields={{}}
+              text={{ name: "confirm", label: "Type RESET to confirm", short: true }}
+              label="Reset all test data"
+              danger
+              confirmText="Delete all test listings, deals, payments and books? This can't be undone."
+            />
+          </div>
+        </>
+      )}
     </>
   );
 }

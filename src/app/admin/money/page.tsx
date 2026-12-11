@@ -99,6 +99,15 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
                 </td>
                 <td className="n">{less(now.flow.notYetYabes)}</td>
               </tr>
+              {now.flow.opening !== 0 && (
+                <tr>
+                  <td>
+                    Already in Stripe when the books started
+                    <div className="who">Old test money from before the reset. Not part of Yabe&apos;s books.</div>
+                  </td>
+                  <td className="n">{less(now.flow.opening)}</td>
+                </tr>
+              )}
               <tr>
                 <td>
                   Kept in Stripe as a cushion
