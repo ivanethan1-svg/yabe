@@ -55,6 +55,9 @@ export type DealView = {
   trackingNumber: string | null;
   deliveredAt: Date | null;
   updatedAt: Date;
+  /** What the buyer actually paid, sales tax included, once they've paid. Null before that. */
+  paidTotalCents: number | null;
+  paidTaxCents: number | null;
   role: Role;
 };
 
@@ -81,6 +84,14 @@ const dealColumns = {
   trackingNumber: deal.trackingNumber,
   deliveredAt: deal.deliveredAt,
   updatedAt: deal.updatedAt,
+  paidTotalCents: sql<number | null>`(
+    select ${payment.totalCents} from ${payment}
+    where ${payment.dealId} = ${deal.id} and ${payment.status} in ('succeeded', 'refunded')
+    order by ${payment.createdAt} desc limit 1)`.mapWith(Number),
+  paidTaxCents: sql<number | null>`(
+    select ${payment.taxCents} from ${payment}
+    where ${payment.dealId} = ${deal.id} and ${payment.status} in ('succeeded', 'refunded')
+    order by ${payment.createdAt} desc limit 1)`.mapWith(Number),
   sellerSentPhoto: sql<boolean>`exists (
     select 1 from ${message}
     where ${message.dealId} = ${deal.id}

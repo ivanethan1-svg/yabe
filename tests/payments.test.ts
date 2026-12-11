@@ -236,7 +236,9 @@ describe("buyer pays", () => {
     const { dealId } = await confirmedDeal();
     const url = await payments.startCheckout(dealId, "maya", "https://yabe.test");
     expect(url).toMatch(/^https:\/\/checkout\.stripe\.test/);
-    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
+    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[]; customer_email?: string };
+    expect(params.customer_email).toBe("maya@example.com"); // filled in so the buyer doesn't retype it
+    expect((await getDealForUser(dealId, "maya"))!.paidTotalCents).toBeNull();
     // Item, shipping quote (sneakers within the region), 3% protection.
     expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([100_00, 12_00, 3_50]);
 
@@ -247,6 +249,8 @@ describe("buyer pays", () => {
     await payments.onCheckoutCompleted(p.checkoutSessionId);
     await payments.onCheckoutCompleted(p.checkoutSessionId); // webhooks can repeat
     expect(await stage(dealId)).toBe("paid");
+    // The deal page shows what was actually paid.
+    expect(await getDealForUser(dealId, "maya")).toMatchObject({ paidTotalCents: 115_50, paidTaxCents: 0 });
     const [after] = await db.select().from(payment).where(eq(payment.id, p.id));
     expect(after).toMatchObject({ status: "succeeded", chargeId: `ch_for_${p.checkoutSessionId}`, stripeFeeCents: 3_65 });
     expect(called("transfers.create")).toHaveLength(0); // held, not paid out
@@ -261,7 +265,9 @@ describe("buyer pays", () => {
     await confirmDeal(dealId, "maya");
     await confirmDeal(dealId, "jordan");
     await payments.startCheckout(dealId, "maya", "https://yabe.test");
-    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[] };
+    const params = called("sessions.create")[0].args[0] as { line_items: { price_data: { unit_amount: number } }[]; customer_email?: string };
+    expect(params.customer_email).toBe("maya@example.com"); // filled in so the buyer doesn't retype it
+    expect((await getDealForUser(dealId, "maya"))!.paidTotalCents).toBeNull();
     expect(params.line_items.map((li) => li.price_data.unit_amount)).toEqual([90_00, 12_00, 3_20]);
     const [p] = await db.select().from(payment).where(eq(payment.dealId, dealId));
     await payments.onCheckoutCompleted(p.checkoutSessionId);

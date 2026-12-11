@@ -449,11 +449,20 @@ function Summary({ d }: { d: DealView }) {
           <span>{pickup ? "Local pickup" : "Shipping"}</span>
           <span>{pickup || d.shippingCents > 0 ? formatMoney(d.shippingCents) : "Not charged yet"}</span>
           <span>Buyer protection ({BUYER_PROTECTION_LABEL})</span><span>{formatMoney(buyerProtectionFee(d.priceCents))}</span>
-          <span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span>
+          {d.paidTotalCents !== null ? (
+            <>
+              {d.paidTaxCents ? <><span>Sales tax</span><span>{formatMoney(d.paidTaxCents)}</span></> : null}
+              <span className="t">You paid</span><span className="t">{formatMoney(d.paidTotalCents)}</span>
+            </>
+          ) : (
+            <><span className="t">Total</span><span className="t">{formatMoney(buyerTotal(d.priceCents, d.shippingCents))}</span></>
+          )}
         </div>
-        <p className="who" style={{ margin: 0 }}>
-          Plus sales tax where it applies (Texas addresses for now). Checkout shows the exact amount for your address.
-        </p>
+        {d.paidTotalCents === null && (
+          <p className="who" style={{ margin: 0 }}>
+            Plus sales tax where it applies (Texas addresses for now). Checkout shows the exact amount for your address.
+          </p>
+        )}
         {isHighValue(d.priceCents) && !pickup && (
           <p className="who" style={{ margin: 0 }}>
             Over $500: delivery needs your signature. Shipping includes the carrier&apos;s {formatMoney(SIGNATURE_FEE_CENTS)} signature fee.
