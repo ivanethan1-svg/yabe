@@ -2,6 +2,7 @@ import "server-only";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
+import { twoFactor } from "better-auth/plugins";
 import { db } from "@/db";
 import * as schema from "@/db/schema";
 import { emailConfigured, sendEmail } from "./email";
@@ -19,6 +20,7 @@ export const auth = betterAuth({
       session: schema.session,
       account: schema.account,
       verification: schema.verification,
+      twoFactor: schema.twoFactor,
     },
   }),
   emailAndPassword: {
@@ -85,7 +87,19 @@ export const auth = betterAuth({
     "/update-user",
     "/change-email",
     "/delete-user",
+    // Sign-in codes for staff go through Yabe's own forms too (setting up the app, and the
+    // code step at sign-in), which limit tries. Staff can't switch codes off.
+    "/two-factor/enable",
+    "/two-factor/disable",
+    "/two-factor/get-totp-uri",
+    "/two-factor/verify-totp",
+    "/two-factor/verify-backup-code",
+    "/two-factor/generate-backup-codes",
+    "/two-factor/send-otp",
+    "/two-factor/verify-otp",
   ],
   // nextCookies lets server actions set the sign-in cookie. Keep it last.
-  plugins: [nextCookies()],
+  // twoFactor: after the password, an account with codes on gets a short-lived "code needed"
+  // cookie instead of a session, and is signed in only once the code checks out.
+  plugins: [twoFactor({ issuer: "Yabe", twoFactorTable: "twoFactor" }), nextCookies()],
 });

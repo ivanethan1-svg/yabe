@@ -6,16 +6,17 @@ import { db } from "@/db";
 import { user } from "@/db/schema";
 import { auth } from "./auth";
 
-export type CurrentUser = { id: string; name: string; email: string; emailVerified: boolean };
+export type CurrentUser = { id: string; name: string; email: string; emailVerified: boolean; twoFactorEnabled: boolean };
 
 /** The signed-in user, or null for visitors. */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
   const result = await auth.api.getSession({ headers: await headers() });
   if (!result) return null;
   const { id, name, email, emailVerified } = result.user;
+  const twoFactorEnabled = Boolean((result.user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled);
   // Staff suspended this account: treat it as signed out everywhere, even on an old session.
   if (await isSuspended(id)) return null;
-  return { id, name, email, emailVerified };
+  return { id, name, email, emailVerified, twoFactorEnabled };
 }
 
 export async function isSuspended(userId: string) {

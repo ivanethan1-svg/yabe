@@ -78,7 +78,7 @@ export function canBid(
   l: { buyerId: string; mode: string; status: string; priceCents: number; biddingEndsAt: Date | null; screening?: string; createdAt?: Date },
   sellerId: string,
   cents: number,
-  facts: { lowestCents: number | null; myBidCents: number | null; liveBids: number; openDeals: number; maxOpenDeals: number },
+  facts: { lowestCents: number | null; myBidCents: number | null; liveBids: number; openDeals: number; maxOpenDeals: number; payoutsReady?: boolean },
   now = new Date(),
 ): Verdict {
   if (l.mode !== "bids") return no("This post has a set price. Accept it instead of bidding.");
@@ -87,6 +87,9 @@ export function canBid(
     return no("This post is being reviewed by Yabe staff.");
   }
   if (bidPhase(l, null, now) !== "bidding") return no("Bidding on this post has ended.");
+  // Stripe checks a seller's ID and bank when they set up payouts. Asking for that before a
+  // bid keeps throwaway accounts from bidding $5 on posts they never mean to sell.
+  if (facts.payoutsReady === false) return no("Set up payouts first (it takes a few minutes), then come back to bid.");
   if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Bid a whole-dollar price.");
   if (cents < MIN_PRICE_CENTS) return no(`Bids start at ${formatMoney(MIN_PRICE_CENTS)}.`);
   if (cents > MAX_PRICE_CENTS) return no(`Bids can be at most ${formatMoney(MAX_PRICE_CENTS)}.`);

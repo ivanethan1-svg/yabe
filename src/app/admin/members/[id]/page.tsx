@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { renameMemberAction, suspendMemberAction, unsuspendMemberAction, waiveSellerChargeAction } from "@/app/actions";
-import { getMember, isAdmin, requireAdmin } from "@/lib/admin";
+import { getMember, isStaffAccount, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
 import { memberReportHistory } from "@/lib/moderation";
@@ -19,7 +19,7 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   if (!m) notFound();
   const u = m.user;
   const reports = await memberReportHistory(u.id);
-  const staff = isAdmin(u);
+  const staff = isStaffAccount(u);
   const owed = m.charges
     .filter((c) => !c.settledAt && !c.waivedAt)
     .reduce((sum, c) => sum + c.amountCents - c.collectedCents, 0);

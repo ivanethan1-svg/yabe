@@ -30,7 +30,7 @@ beforeEach(async () => {
   await db.insert(user).values([
     { id: "maya", name: "Maya", email: "maya@example.com" },
     { id: "jordan", name: "Jordan", email: "jordan@example.com", payoutsEnabled: true },
-    { id: "sam", name: "Sam", email: "sam@example.com" },
+    { id: "sam", name: "Sam", email: "sam@example.com", payoutsEnabled: true },
     { id: "lee", name: "Lee", email: "lee@example.com" },
   ]);
 });
@@ -54,6 +54,8 @@ describe("bid rules", () => {
     expect(canBid({ ...l, biddingEndsAt: new Date(Date.now() - 1000) }, "jordan", 200_00, facts).ok).toBe(false);
     expect(canBid(l, "jordan", 200_00, { ...facts, lowestCents: 250_00, myBidCents: 250_00 })).toMatchObject({ reason: /already have the lowest/ });
     expect(canBid({ ...l, mode: "flat" }, "jordan", 200_00, facts).ok).toBe(false);
+    // Payouts must be set up first.
+    expect(canBid(l, "jordan", 200_00, { ...facts, payoutsReady: false })).toMatchObject({ reason: /Set up payouts/ });
     // A post held for staff review can't take bids.
     expect(canBid({ ...l, screening: "held", createdAt: new Date() }, "jordan", 200_00, facts)).toMatchObject({ reason: /reviewed/ });
   });
@@ -186,6 +188,13 @@ describe("bidding", () => {
     await expect(pickBid(id, samBid.id, "maya")).rejects.toThrow(/fell through/);
     const second = await pickBid(id, jordanBid.id, "maya");
     expect((await getDealForUser(second, "maya"))?.priceCents).toBe(280_00);
+  });
+
+  it("a seller without payouts set up can't bid", async () => {
+    const id = await createListing("maya", bids);
+    await expect(placeBid(id, "lee", 200_00, "10001")).rejects.toThrow(/Set up payouts/);
+    await db.update(user).set({ payoutsEnabled: true }).where(eq(user.id, "lee"));
+    await placeBid(id, "lee", 200_00, "10001");
   });
 
   it("a suspended seller's bid can't be picked and isn't shown", async () => {
