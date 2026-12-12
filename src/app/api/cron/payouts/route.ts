@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { db } from "@/db";
 import { emailAdmins, flushEmails } from "@/lib/email";
+import { settleEndedBidding } from "@/lib/bids";
 import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
 import { forgetOldAttempts } from "@/lib/rate-limit";
@@ -15,7 +16,7 @@ import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
  * Stripe balance to its bank (never what open deals hold), and checks the books
  * against Stripe, emailing staff about anything new.
  * Vercel Cron calls this once a day (see vercel.json) with CRON_SECRET as a bearer token.
- * It also sends any emails that failed to go out earlier.
+ * It also reminds buyers to pick a winning bid, closes bid posts nobody picked, and sends any emails that failed to go out earlier.
  */
 // The most Vercel allows on the Hobby plan; the job normally takes seconds.
 export const maxDuration = 300;
@@ -45,6 +46,11 @@ export async function GET(req: Request) {
     problems.push(`deal jobs: ${result.failed.length} deal(s) failed (${result.failed.slice(0, 10).join(", ")})`);
   }
   await step("stale post checks", () => clearStalePending());
+  // Posts that took bids: remind buyers to pick a bid, close the ones nobody picked in time.
+  const bidding = await step("bidding", () => settleEndedBidding());
+  if ("failed" in bidding && bidding.failed.length > 0) {
+    problems.push(`bidding: ${bidding.failed.length} post(s) failed (${bidding.failed.slice(0, 10).join(", ")})`);
+  }
   const bankPayout = await step("bank payout", () => payYabeShare());
   // Settings in Stripe, Shippo and Vercel that would quietly do the wrong thing if set wrong.
   const settings = await step("settings check", async () => {
@@ -73,7 +79,7 @@ export async function GET(req: Request) {
   await step("tidy-up", () => forgetOldAttempts());
   const emails = await step("emails", () => flushEmails(200));
   return Response.json(
-    { ok: problems.length === 0, problems, ...result, bankPayout, settings, books, emailsSent: "sent" in emails ? emails.sent : 0 },
+    { ok: problems.length === 0, problems, ...result, bidding, bankPayout, settings, books, emailsSent: "sent" in emails ? emails.sent : 0 },
     { status: problems.length === 0 ? 200 : 500 },
   );
 }

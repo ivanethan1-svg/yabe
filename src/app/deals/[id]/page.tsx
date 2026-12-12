@@ -259,7 +259,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           )}
           {d.role === "buyer" && <small className="who">After you both confirm, you pay and Yabe holds the money.</small>}
           {theyConfirmed && <small className="who">{otherName} already confirmed.</small>}
-          {d.role === "seller" && <CounterForm dealId={d.id} label="Counter with another price" />}
+          {d.role === "seller" && d.bidId === null && <CounterForm dealId={d.id} label="Counter with another price" />}
           <ActionButton
             action={backOutAction}
             fields={fields}

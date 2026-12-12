@@ -200,3 +200,25 @@ export const SELLER_PAYOUT_FEE_RATE = 0.0025;
 export const SELLER_PAYOUT_FEE_FIXED_CENTS = 25;
 /** Stripe Connect's monthly charge per seller who was paid that month. */
 export const ACTIVE_SELLER_MONTHLY_CENTS = 2_00;
+
+// ---------------------------------------------------------------------------
+// Bidding (Ethan, Dec 12): a buyer can post a flat price, or a starting price that
+// sellers bid down from. The buyer picks the winning bid (Ethan chose this, since each
+// seller's shipping differs, so the lowest price isn't always the lowest total).
+// The numbers below are DEFAULTS Claude picked and Ethan can change.
+// ---------------------------------------------------------------------------
+
+/** How long bidding can run, in days. The first is the default on the Post form. */
+export const BIDDING_DAYS = [3, 1, 7] as const;
+/** A new bid must be at least this much under the lowest bid so far. */
+export const MIN_BID_STEP_CENTS = 1_00;
+/** A bid this close to the end pushes the end back to this long from now, so nobody can snipe at the last second. */
+export const ANTI_SNIPE_MINUTES = 10;
+/**
+ * Hours the buyer has to pick a bid once bidding ends (or once a picked seller's deal
+ * falls through). 48, not 24, because the reminder email goes out with the once-a-day
+ * job, so a buyer always gets at least a day after the email.
+ */
+export const PICK_WITHIN_HOURS = 48;
+/** Live bids (on posts still taking bids) a seller can have at once. */
+export const MAX_LIVE_BIDS_PER_SELLER = 10;

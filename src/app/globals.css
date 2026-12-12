@@ -121,6 +121,8 @@ select { appearance: none; padding-right: 38px; background: var(--card) url("dat
 input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[aria-invalid=true], select[aria-invalid=true], textarea[aria-invalid=true] { border-color: var(--bad); }
+input[type=radio], input[type=checkbox] { width: auto; min-height: 0; padding: 0; margin: 0; flex: none; accent-color: var(--ink); }
+.choice { display: flex; gap: 10px; align-items: baseline; font-weight: 400; }
 .err { color: var(--bad); font-size: 14px; font-weight: 500; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 .pin { display: flex; align-items: center; border: 1px solid color-mix(in srgb, var(--ink) 22%, var(--line)); border-radius: 4px; background: var(--card); }

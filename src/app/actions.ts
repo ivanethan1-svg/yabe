@@ -47,6 +47,7 @@ import {
   undoConfirm,
 } from "@/lib/deals";
 import { closeListing, createListing } from "@/lib/listings";
+import { pickBid, placeBid } from "@/lib/bids";
 import { isLabelPrint, lengthPlusGirth, MAX_LENGTH_PLUS_GIRTH, MAX_PARCEL_INCHES, MAX_PARCEL_LB } from "@/lib/label-rules";
 import {
   aiScreeningOn,
@@ -240,6 +241,49 @@ export async function acceptListingAction(_prev: FormState, form: FormData): Pro
   }
   flushEmailsSoon();
   revalidatePath("/");
+  redirect(`/deals/${dealId}`);
+}
+
+/** A seller bids on (or lowers their bid on) a post that takes bids. Prices are whole dollars. */
+export async function placeBidAction(_prev: FormState & { done?: string }, form: FormData): Promise<FormState & { done?: string }> {
+  const listingId = String(form.get("listingId") ?? "");
+  const me = await requireUser(`/listings/${listingId}`);
+  const raw = String(form.get("price") ?? "").trim();
+  const dollars = Number(raw);
+  if (!raw || !Number.isFinite(dollars) || dollars <= 0) return { error: "Enter your bid.", values: formValues(form) };
+  if (!Number.isInteger(dollars)) return { error: "Bid a whole-dollar price.", values: formValues(form) };
+  if (!(await allowAttempt(`bid:user:${me.id}`, 60, 60 * 60))) return { error: TOO_MANY, values: formValues(form) };
+  let result: Awaited<ReturnType<typeof placeBid>>;
+  try {
+    result = await placeBid(listingId, me.id, dollars * 100, String(form.get("shipFromZip") ?? "").trim());
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message, values: formValues(form) };
+    throw e;
+  }
+  flushEmailsSoon();
+  revalidatePath(`/listings/${listingId}`);
+  revalidatePath("/");
+  return {
+    done: result.extended
+      ? "Your bid is in. It came near the end, so bidding now runs a few more minutes for everyone."
+      : "Your bid is in. We'll email you if another seller bids lower.",
+  };
+}
+
+/** The buyer picks a bid, which opens the deal chat with that seller. */
+export async function pickBidAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const listingId = String(form.get("listingId") ?? "");
+  const me = await requireUser(`/listings/${listingId}`);
+  let dealId: string;
+  try {
+    dealId = await pickBid(listingId, String(form.get("bidId") ?? ""), me.id);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message };
+    throw e;
+  }
+  flushEmailsSoon();
+  revalidatePath("/");
+  revalidatePath(`/listings/${listingId}`);
   redirect(`/deals/${dealId}`);
 }
 

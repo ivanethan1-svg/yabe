@@ -13,6 +13,10 @@ export const PRICE_EVENT_KINDS = [
   "unpaid_timeout", // the buyer didn't pay in time, so Yabe cancelled
   "listing_closed", // the buyer took their post down (reason picked)
   "listing_removed", // staff took the post down
+  "bid", // a seller bid on a post that takes bids, or lowered their bid (cents: the bid)
+  "bid_picked", // the buyer picked a bid, which opened a deal (cents: the bid)
+  "pick_reminder", // bidding ended; Yabe emailed the buyer to pick a bid (cents: the lowest bid)
+  "bidding_no_pick", // nobody was picked in time, so Yabe closed the post (cents: the lowest bid, if any)
 ] as const;
 export type PriceEventKind = (typeof PRICE_EVENT_KINDS)[number];
 
@@ -91,6 +95,11 @@ export type PriceRow = {
   outcome: string | null;
   closeReason: string | null;
   lastBackOutReason: string | null;
+  /** "flat" or "bids". For bids, askedCents is the starting price. */
+  mode: string;
+  /** Sellers who bid, and the lowest bid. Zero and null on flat-price posts. */
+  bidders: number;
+  lowestBidCents: number | null;
 };
 
 export function median(xs: number[]): number | null {
@@ -188,6 +197,9 @@ export const PRICE_CSV_HEADER = [
   "outcome",
   "close_reason",
   "last_back_out_reason",
+  "mode",
+  "bidders",
+  "lowest_bid",
 ];
 
 export function priceCsv(rows: PriceRow[]): string {
@@ -214,6 +226,9 @@ export function priceCsv(rows: PriceRow[]): string {
       r.outcome,
       r.closeReason,
       r.lastBackOutReason,
+      r.mode,
+      r.bidders,
+      dollars(r.lowestBidCents),
     ]
       .map(cell)
       .join(","),

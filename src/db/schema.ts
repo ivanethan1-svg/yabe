@@ -148,6 +148,13 @@ export const listing = pgTable(
     /** Where the item goes. Used for shipping quotes, and for furniture pickup. */
     shipToZip: text("ship_to_zip").notNull(),
     status: listingStatus("status").notNull().default("open"),
+    /**
+     * "flat": sellers accept the price as is. "bids": priceCents is the starting price and
+     * sellers bid down from it until biddingEndsAt; the buyer picks a bid (src/lib/bid-rules.ts).
+     */
+    mode: text("mode").notNull().default("flat"),
+    /** When bidding stops. Null for flat-price posts. Moved earlier when the buyer picks a bid. */
+    biddingEndsAt: timestamp("bidding_ends_at"),
     screening: listingScreening("screening").notNull().default("clear"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -203,6 +210,8 @@ export const deal = pgTable(
     /** The agreed price: the listing price when the seller accepted, or an accepted counter-offer. */
     priceCents: integer("price_cents").notNull(),
     stage: dealStage("stage").notNull().default("talking"),
+    /** The bid the buyer picked, when the post took bids. Counter-offers are off on these deals. */
+    bidId: uuid("bid_id").references(() => bid.id),
     /** A seller's counter-offer waiting for the buyer's answer, in cents. Null when none is pending. */
     counterCents: integer("counter_cents"),
     buyerConfirmedAt: timestamp("buyer_confirmed_at"),
@@ -259,6 +268,31 @@ export const deal = pgTable(
     index("deal_buyer_idx").on(t.buyerId),
     index("deal_seller_idx").on(t.sellerId),
   ],
+);
+
+/**
+ * A seller's bid on a post that takes bids: one per seller per post, only ever lowered.
+ * Bids can't be taken back. A bid is "picked" once a deal points at it (deal.bidId).
+ */
+export const bid = pgTable(
+  "bid",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listing.id, { onDelete: "cascade" }),
+    sellerId: text("seller_id")
+      .notNull()
+      .references(() => user.id),
+    /** The item price the seller will sell for, in whole dollars (as cents). */
+    cents: integer("cents").notNull(),
+    shipFromZip: text("ship_from_zip").notNull(),
+    /** Yabe's shipping quote from shipFromZip, fixed when the bid was placed or lowered. */
+    shippingCents: integer("shipping_cents").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("bid_listing_seller_idx").on(t.listingId, t.sellerId), index("bid_seller_idx").on(t.sellerId)],
 );
 
 export const message = pgTable(
