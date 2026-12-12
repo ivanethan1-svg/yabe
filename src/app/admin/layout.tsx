@@ -6,7 +6,7 @@ export default async function StaffLayout({ children }: LayoutProps<"/admin">) {
   const me = await currentAdmin();
   return (
     <>
-      {me && <StaffNav />}
+      {me && <StaffNav role={me.staffRole!} />}
       {children}
     </>
   );

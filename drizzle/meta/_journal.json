@@ -141,6 +141,20 @@
       "when": 1797052911993,
       "tag": "0019_staff_sign_in_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797055932312,
+      "tag": "0020_more_scam_protections",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797056905527,
+      "tag": "0021_staff_team",
+      "breakpoints": true
     }
   ]
 }

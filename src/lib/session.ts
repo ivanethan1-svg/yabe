@@ -3,10 +3,19 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { user } from "@/db/schema";
+import { user, type StaffRole } from "@/db/schema";
 import { auth } from "./auth";
+import { staffRoleOf } from "./staff";
 
-export type CurrentUser = { id: string; name: string; email: string; emailVerified: boolean; twoFactorEnabled: boolean };
+export type CurrentUser = {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  twoFactorEnabled: boolean;
+  /** This account's staff level, or null for ordinary members. Looked up on every request, so removing someone works at once. */
+  staffRole: StaffRole | null;
+};
 
 /** The signed-in user, or null for visitors. */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
@@ -16,7 +25,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   const twoFactorEnabled = Boolean((result.user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled);
   // Staff suspended this account: treat it as signed out everywhere, even on an old session.
   if (await isSuspended(id)) return null;
-  return { id, name, email, emailVerified, twoFactorEnabled };
+  return { id, name, email, emailVerified, twoFactorEnabled, staffRole: await staffRoleOf({ email, emailVerified }) };
 }
 
 export async function isSuspended(userId: string) {

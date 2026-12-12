@@ -53,6 +53,11 @@ export const user = pgTable("user", {
    * wait longer (NEW_SELLER_SALES in rules.ts), in case a card turns out to be stolen.
    */
   paidSales: integer("paid_sales").notNull().default(0),
+  /**
+   * How many returns or chargebacks (in 90 days) staff were last emailed about for this
+   * person, so the daily job tells them once per new incident (see alertRepeatTrouble).
+   */
+  troubleAlerted: integer("trouble_alerted").notNull().default(0),
   /** Sign-in asks for a code from an authenticator app too. Required for Yabe staff (see admin.ts). */
   twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -826,3 +831,21 @@ export const listingView = pgTable(
   },
   (t) => [primaryKey({ columns: [t.listingId, t.viewerId] })],
 );
+
+/** Staff access levels. Owners do everything; support handles members and deals; books sees the Money page only. */
+export type StaffRole = "owner" | "support" | "books";
+
+/**
+ * People an owner invited to Yabe staff, by email. Someone becomes staff once an account
+ * with this email is confirmed and has sign-in codes on. Removing the row ends their access.
+ * The owners listed in ADMIN_EMAILS are not in this table and can't be removed in the app.
+ */
+export const staffMember = pgTable("staff_member", {
+  /** Lower case. */
+  email: text("email").primaryKey(),
+  role: text("role").$type<StaffRole>().notNull(),
+  invitedById: text("invited_by_id")
+    .notNull()
+    .references(() => user.id),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});

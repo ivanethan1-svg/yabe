@@ -339,6 +339,8 @@ export async function emailNewIssues(count: number) {
       `Money check: ${count} new thing${count === 1 ? "" : "s"} to look at`,
       "Yabe's daily check of its books against Stripe found something a person should look at. The Money page lists each one.",
       { href: "/admin/money", label: "Open the Money page" },
+      // The books are the bookkeeper's job, not support's.
+      ["owner", "books"],
     ),
   );
 }

@@ -16,7 +16,7 @@ const hours = (h: number | null) => (h == null ? "–" : h < 48 ? `${h} h` : `${
 export default async function PricesPage({ searchParams }: PageProps<"/admin/prices">) {
   const sp = await searchParams;
   const days = PERIODS.find((p) => String(p) === sp.days) ?? 90;
-  await requireAdmin(`/admin/prices?days=${days}`);
+  await requireAdmin(`/admin/prices?days=${days}`, "owner");
   const now = new Date();
   const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   const [rows, reasons] = await Promise.all([priceRows(since), reasonsSince(since)]);

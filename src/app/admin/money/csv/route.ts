@@ -1,4 +1,4 @@
-import { currentAdmin } from "@/lib/admin";
+import { currentAdmin, staffCan } from "@/lib/admin";
 import { logStaffAction } from "@/lib/audit";
 import { dailyJournals, detailCsv, entriesIn, journalCsv, parseRange } from "@/lib/money-report";
 
@@ -8,7 +8,7 @@ import { dailyJournals, detailCsv, entriesIn, journalCsv, parseRange } from "@/l
  */
 export async function GET(req: Request) {
   const me = await currentAdmin();
-  if (!me) return new Response("Not found", { status: 404 });
+  if (!me || !staffCan(me, "money")) return new Response("Not found", { status: 404 });
   const url = new URL(req.url);
   const range = parseRange(url.searchParams.get("from"), url.searchParams.get("to"));
   const kind = url.searchParams.get("kind") === "detail" ? "detail" : "journal";

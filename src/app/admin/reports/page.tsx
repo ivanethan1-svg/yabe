@@ -10,7 +10,8 @@ export const metadata = { title: "Staff: reports" };
 const usd = (n: number) => `$${n.toFixed(2)}`;
 
 export default async function ReportsPage() {
-  await requireAdmin("/admin/reports");
+  const me = await requireAdmin("/admin/reports");
+  const owner = me.staffRole === "owner";
   const [{ waiting, aiClosed, decided }, ai] = await Promise.all([listCases(), aiStatus()]);
   return (
     <>
@@ -24,7 +25,8 @@ export default async function ReportsPage() {
         </div>
       </div>
 
-      <div className="two" style={{ marginBottom: 32, gap: 16 }}>
+      {/* The AI switch and budget are settings: owners only. */}
+      {owner && <div className="two" style={{ marginBottom: 32, gap: 16 }}>
         <section className="panel" style={{ display: "grid", gap: 10 }}>
           <b>AI switch</b>
           <div className="who">
@@ -60,7 +62,7 @@ export default async function ReportsPage() {
             label="Save budget"
           />
         </section>
-      </div>
+      </div>}
 
       <h2 style={{ marginBottom: 12 }}>Waiting for staff ({waiting.length})</h2>
       <CaseList rows={waiting} empty="Nothing waiting. 🎉" />

@@ -64,6 +64,19 @@ describe("deals", () => {
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
   });
 
+  it("warns both sides once when a chat message points outside Yabe", async () => {
+    const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
+    const warnings = async () => (await getMessages(dealId)).filter((m) => m.body?.startsWith("Reminder from Yabe")).length;
+    await sendMessage(dealId, "maya", { body: "Are these a size 10?" });
+    expect(await warnings()).toBe(0);
+    await sendMessage(dealId, "jordan", { body: "Can you just Venmo me? Cheaper for both of us." });
+    expect(await warnings()).toBe(1);
+    await sendMessage(dealId, "jordan", { body: "Or text me at 512-555-0142" });
+    expect(await warnings()).toBe(1); // once per deal
+    // The message itself still goes through.
+    expect((await getMessages(dealId)).some((m) => m.body?.includes("512-555-0142"))).toBe(true);
+  });
+
   it("only the buyer and seller can chat or see photos", async () => {
     const dealId = await acceptListing(await createListing("maya", base), "jordan", "10001");
     await sendMessage(dealId, "maya", { body: "Can you send the box?" });

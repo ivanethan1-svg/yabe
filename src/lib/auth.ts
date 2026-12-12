@@ -40,6 +40,22 @@ export const auth = betterAuth({
         link: { href: url, label: "Choose a new password" },
       });
     },
+    // Tell the owner whenever the password changes, so a stolen account is noticed.
+    onPasswordReset: async ({ user }) => {
+      // The password is already changed here: a failed email must not turn that into an error page.
+      try {
+        await sendEmail({
+          to: user.email,
+          subject: "Your Yabe password was changed",
+          body:
+            `Hi ${user.name},\n\nThe password for your Yabe account was just changed, and every device was signed out.\n\n` +
+            "If that was you, there's nothing to do. If it wasn't, reset your password right away, then reply to this email so Yabe staff can check your account.",
+          link: { href: "/forgot-password", label: "Reset my password" },
+        });
+      } catch (e) {
+        console.error("Couldn't send the password-changed email", e);
+      }
+    },
     // With verification on, signing up with a taken email looks like it worked
     // (so nobody can find out who has an account). Tell the real owner instead.
     onExistingUserSignUp: async ({ user }) => {

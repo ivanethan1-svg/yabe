@@ -849,14 +849,73 @@ describe("the daily job", () => {
     expect(l.status).toBe("open");
   });
 
-  it("counts a local pickup as picked up 3 days after the hand-over if the buyer does nothing", async () => {
+  it("counts a local pickup as picked up when the seller enters the buyer's pickup code", async () => {
+    const { pickupCode } = await import("@/lib/pickup-code");
     const { dealId } = await paidDeal("Furniture");
-    await payments.markHandedOver(dealId, "jordan");
-    expect((await payments.autoConfirmPickups(later(2))).done).toHaveLength(0);
-    expect((await payments.autoConfirmPickups(later(3.1))).done).toEqual([dealId]);
+    const code = pickupCode(dealId);
+    const wrong = code === "0000" ? "0001" : "0000";
+    await expect(payments.handOverWithCode(dealId, "jordan", wrong)).rejects.toThrow(/not the buyer's pickup code/);
+    expect(await stage(dealId)).toBe("paid");
+    await expect(payments.handOverWithCode(dealId, "maya", code)).rejects.toThrow(/Only the seller/);
+    await payments.handOverWithCode(dealId, "jordan", code);
     expect(await stage(dealId)).toBe("delivered");
     // The buyer still gets the full 3-day problem window from now.
-    expect(await payments.releaseDuePayouts(later(3.1))).toEqual({ released: 0, failed: [] });
+    expect(await payments.releaseDuePayouts(later(2))).toEqual({ released: 0, failed: [] });
+  });
+
+  it("stops guessing at pickup codes after 5 wrong tries", async () => {
+    const { pickupCode } = await import("@/lib/pickup-code");
+    const { dealId } = await paidDeal("Furniture");
+    const code = pickupCode(dealId);
+    const wrong = code === "0000" ? "0001" : "0000";
+    for (let i = 0; i < 5; i++) await expect(payments.handOverWithCode(dealId, "jordan", wrong)).rejects.toThrow(/not the buyer's/);
+    await expect(payments.handOverWithCode(dealId, "jordan", code)).rejects.toThrow(/Too many wrong codes/);
+    expect(await stage(dealId)).toBe("paid");
+  });
+
+  it("sends a pickup marked handed over without the code to staff if the buyer says nothing for 3 days", async () => {
+    const { dealId } = await paidDeal("Furniture");
+    await payments.markHandedOver(dealId, "jordan");
+    expect((await payments.escalateUnconfirmedPickups(later(2))).done).toHaveLength(0);
+    expect((await payments.escalateUnconfirmedPickups(later(3.1))).done).toEqual([dealId]);
+    // Never "picked up" on the seller's word alone: the money waits for staff.
+    expect(await stage(dealId)).toBe("disputed");
+    const [d] = await db.select().from(dispute).where(eq(dispute.dealId, dealId));
+    expect(d).toMatchObject({ openedById: "jordan", status: "open" });
+    expect(d.reason).toMatch(/^Pickup not confirmed/);
+    expect(await payments.releaseDuePayouts(later(30))).toEqual({ released: 0, failed: [] });
+    expect((await db.select().from(emailOutbox)).some((e) => e.subject.startsWith("Yabe is reviewing the pickup"))).toBe(true);
+  });
+
+  it("lets the seller enter the code after marking a pickup handed over without it", async () => {
+    const { pickupCode } = await import("@/lib/pickup-code");
+    const { dealId } = await paidDeal("Furniture");
+    await payments.markHandedOver(dealId, "jordan");
+    await payments.handOverWithCode(dealId, "jordan", pickupCode(dealId));
+    expect(await stage(dealId)).toBe("delivered");
+  });
+
+  it("needs a photo from the buyer before a not-as-described report", async () => {
+    const { sendMessage } = await import("@/lib/deals");
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899299");
+    await payments.markDelivered(dealId);
+    await expect(payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.", "not_as_described")).rejects.toThrow(/photo of the problem/);
+    await sendMessage(dealId, "jordan", { photoKey: "deals/x/seller.jpg" }); // the seller's photo doesn't count
+    await expect(payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.", "not_as_described")).rejects.toThrow(/photo of the problem/);
+    await sendMessage(dealId, "maya", { photoKey: "deals/x/scuff.jpg" });
+    await payments.reportProblem(dealId, "maya", "The left shoe has a big scuff.", "not_as_described");
+    expect(await stage(dealId)).toBe("disputed");
+    const [d] = await db.select().from(dispute).where(eq(dispute.dealId, dealId));
+    expect(d.reason).toBe("Not as described: The left shoe has a big scuff.");
+  });
+
+  it("won't let a buyer pay for a new deal while their bank disputes another", async () => {
+    const first = await paidDeal();
+    await db.update(deal).set({ chargeback: "open" }).where(eq(deal.id, first.dealId));
+    const { hasOpenChargeback } = await import("@/lib/deals");
+    expect(await hasOpenChargeback(db, "maya")).toBe(true);
+    expect(await hasOpenChargeback(db, "jordan")).toBe(false);
   });
 
   it("re-checks tracking in case Shippo's message was missed, and flags lost packages once", async () => {
@@ -1704,7 +1763,10 @@ describe("the Money report", () => {
     vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce(null);
     const { GET } = await import("@/app/admin/money/csv/route");
     expect((await GET(new Request("https://yabe.test/admin/money/csv"))).status).toBe(404);
-    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff" } as never);
+    // Support staff don't see the books; bookkeepers and owners do.
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff", staffRole: "support", twoFactorEnabled: true } as never);
+    expect((await GET(new Request("https://yabe.test/admin/money/csv"))).status).toBe(404);
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff", staffRole: "books", twoFactorEnabled: true } as never);
     const res = await GET(new Request("https://yabe.test/admin/money/csv?kind=journal"));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/text\/csv/);
@@ -1823,6 +1885,27 @@ describe("staff returns & chargebacks numbers", () => {
     expect(m.offenders.map((o) => [o.memberId, o.total]).sort()).toEqual([["jordan", 2], ["maya", 2]]);
     expect(m.lists.moneyBack.map((x) => x.id)).toEqual([a.dealId]);
     expect(m.lists.chargebacks.map((x) => x.id)).toEqual([d.dealId]);
+  });
+
+  it("emails staff once when a member reaches 2 returns or chargebacks, and again only when they add one", async () => {
+    const { alertRepeatTrouble } = await import("@/lib/returns");
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    const alerts = async () => (await db.select().from(emailOutbox)).filter((e) => /keep running into trouble|keeps running into trouble/.test(e.subject)).length;
+    const a = await delivered();
+    await payments.reportProblem(a.dealId, "maya", "A small scuff on the toe.");
+    await payments.resolveDispute(a.dealId, "staff", { kind: "seller" }, "The scuff was in the photos.");
+    expect(await alertRepeatTrouble()).toEqual({ alerted: 0 }); // one incident isn't a pattern
+    const b = await delivered();
+    await payments.reportProblem(b.dealId, "maya", "The laces are the wrong color.");
+    await payments.resolveDispute(b.dealId, "staff", { kind: "seller" }, "The laces were in the photos.");
+    expect(await alertRepeatTrouble()).toEqual({ alerted: 1 });
+    expect(await alertRepeatTrouble()).toEqual({ alerted: 0 }); // not every day
+    expect(await alerts()).toBe(1);
+    const c = await delivered();
+    await payments.reportProblem(c.dealId, "maya", "The box was dented a bit.");
+    await payments.resolveDispute(c.dealId, "staff", { kind: "seller" }, "The item is fine.");
+    expect(await alertRepeatTrouble()).toEqual({ alerted: 1 });
+    expect(await alerts()).toBe(2);
   });
 });
 

@@ -9,7 +9,8 @@ import { isStaffAccount, removeListing, signOutOtherSessions, renameMember, requ
 import { logStaffAction } from "@/lib/audit";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
-import { emailAdmins, emailConfigured, flushEmailsSoon } from "@/lib/email";
+import { emailConfigured, emailOwners, flushEmailsSoon } from "@/lib/email";
+import { inviteStaff, removeStaff, staffHome, type StaffArea } from "@/lib/staff";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
   acceptReturn,
@@ -27,6 +28,7 @@ import {
   reportProblem,
   reportReturnProblem,
   resolveDispute,
+  handOverWithCode,
   settleLostChargeback,
   skipDisputeWindow,
   skipReturnInspection,
@@ -44,6 +46,8 @@ import {
   confirmDeal,
   DealError,
   getDealForUser,
+  hasOpenChargeback,
+  OPEN_CHARGEBACK_BLOCK,
   sendMessage,
   undoConfirm,
 } from "@/lib/deals";
@@ -63,6 +67,7 @@ import {
   triageCase,
   warnCaseMember,
 } from "@/lib/moderation";
+import { isProblemKind } from "@/lib/rules";
 import { after } from "next/server";
 import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
@@ -180,7 +185,7 @@ export type StaffCodesState = FormState & { qrSvg?: string; setupKey?: string; b
 export async function startStaffCodes(_prev: StaffCodesState, form: FormData): Promise<StaffCodesState> {
   const me = await requireUser("/staff-codes");
   if (!isStaffAccount(me)) return { error: "Only Yabe staff accounts use sign-in codes." };
-  if (me.twoFactorEnabled) redirect("/admin");
+  if (me.twoFactorEnabled) redirect(staffHome(me.staffRole!));
   if (!(await allowAttempt(`staff-codes:user:${me.id}`, 5, 15 * 60))) return { error: TOO_MANY };
   let res: Awaited<ReturnType<typeof auth.api.enableTwoFactor>>;
   try {
@@ -214,14 +219,14 @@ export async function finishStaffCodes(prev: StaffCodesState, form: FormData): P
   // Turning codes on just gave this browser a fresh session, the newest one; every other goes.
   await signOutOtherSessions(me.id);
   await logStaffAction(me.id, "Turned on sign-in codes", { type: "member", id: me.id });
-  await emailAdmins(
+  await emailOwners(
     db,
     "Sign-in codes are on for a Yabe staff account",
     `${me.name} (${me.email}) turned on sign-in codes. From now on that account needs a code from its authenticator app to sign in. If this wasn't you, email the other staff right away.`,
     { href: "/admin", label: "Open the Staff page" },
   );
   flushEmailsSoon();
-  redirect("/admin");
+  redirect(staffHome(me.staffRole!));
 }
 
 export async function forgotPassword(_prev: FormState, form: FormData): Promise<FormState & { sent?: boolean }> {
@@ -262,6 +267,7 @@ export async function postListing(_prev: FormState, form: FormData): Promise<For
   if (!parsed.ok) {
     return { error: "Check the highlighted fields.", fieldErrors: parsed.errors, values: formValues(form) };
   }
+  if (await hasOpenChargeback(db, me.id)) return { error: OPEN_CHARGEBACK_BLOCK, values: formValues(form) };
   if (!(await allowAttempt(`listing:user:${me.id}`, 20, 24 * 60 * 60))) {
     return { error: "You've posted a lot of listings today. Try again tomorrow.", values: formValues(form) };
   }
@@ -507,7 +513,15 @@ export async function cancelLabelAction(_prev: FormState, form: FormData) {
   return dealStep(form, cancelYabeLabel);
 }
 
-export async function handOverAction(_prev: FormState, form: FormData) {
+/** Local pickup: the seller types the buyer's pickup code. */
+export async function handOverAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const code = String(form.get("code") ?? "").trim();
+  if (!/^\d{4}$/.test(code)) return { error: "Enter the 4-digit code the buyer shows you." };
+  return dealStep(form, (dealId, userId) => handOverWithCode(dealId, userId, code));
+}
+
+/** Local pickup without the code: the buyer must confirm, or staff decide. */
+export async function handOverNoCodeAction(_prev: FormState, form: FormData) {
   return dealStep(form, markHandedOver);
 }
 
@@ -523,7 +537,9 @@ export async function reportProblemAction(_prev: FormState, form: FormData): Pro
   const reason = String(form.get("reason") ?? "").trim();
   if (reason.length < 10) return { error: "Tell us what's wrong in a sentence or two." };
   if (reason.length > 1000) return { error: "Keep it under 1,000 characters." };
-  return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason));
+  const kind = String(form.get("kind") ?? "");
+  if (!isProblemKind(kind)) return { error: "Choose what happened." };
+  return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason, kind));
 }
 
 /** The seller says a return came back as they sent it: the buyer is refunded now. */
@@ -631,8 +647,9 @@ async function staffStep(
   audit: Audit,
   run: (staffId: string) => Promise<unknown>,
   paths: string[],
+  area: StaffArea = "support",
 ): Promise<FormState> {
-  const me = await requireAdmin(returnTo);
+  const me = await requireAdmin(returnTo, area);
   try {
     await run(me.id);
   } catch (e) {
@@ -723,7 +740,7 @@ export async function removeListingAction(_prev: FormState, form: FormData): Pro
 
 export async function syncMoneyAction(_prev: FormState, form: FormData): Promise<FormState> {
   void form;
-  const me = await requireAdmin("/admin/money");
+  const me = await requireAdmin("/admin/money", "money");
   try {
     const r = await syncStripe();
     await emailNewIssues(r.newIssues);
@@ -742,7 +759,7 @@ export async function resolveMoneyIssueAction(_prev: FormState, form: FormData):
   if (note.length < 5 || note.length > 1000) return { error: "Say in a sentence what you found or did.", values: formValues(form) };
   return staffStep(form, "/admin/money", { action: "Closed a money issue", target: { type: "money_issue", id }, details: { note } }, (staffId) => resolveMoneyIssue(id, staffId, note), [
     "/admin/money",
-  ]);
+  ], "money");
 }
 
 // ---------------------------------------------------------------------------
@@ -819,11 +836,11 @@ export async function suspendCaseMemberAction(_prev: FormState, form: FormData):
 }
 
 export async function aiModeAction(_prev: FormState, form: FormData): Promise<FormState> {
-  return staffStep(form, "/admin/reports", { action: "Changed the AI switch", target: { type: "setting", id: "ai_mode" }, details: { mode: String(form.get("mode") ?? "") } }, (staffId) => setAiMode(staffId, String(form.get("mode") ?? "")), ["/admin", "/admin/reports"]);
+  return staffStep(form, "/admin/reports", { action: "Changed the AI switch", target: { type: "setting", id: "ai_mode" }, details: { mode: String(form.get("mode") ?? "") } }, (staffId) => setAiMode(staffId, String(form.get("mode") ?? "")), ["/admin", "/admin/reports"], "owner");
 }
 
 export async function aiBudgetAction(_prev: FormState, form: FormData): Promise<FormState> {
-  return staffStep(form, "/admin/reports", { action: "Changed the AI budget", target: { type: "setting", id: "ai_budget_usd" }, details: { budget: String(form.get("budget") ?? "") } }, (staffId) => setAiBudget(staffId, String(form.get("budget") ?? "")), ["/admin", "/admin/reports"]);
+  return staffStep(form, "/admin/reports", { action: "Changed the AI budget", target: { type: "setting", id: "ai_budget_usd" }, details: { budget: String(form.get("budget") ?? "") } }, (staffId) => setAiBudget(staffId, String(form.get("budget") ?? "")), ["/admin", "/admin/reports"], "owner");
 }
 
 export async function resetTestDataAction(_prev: FormState, form: FormData): Promise<FormState> {
@@ -836,7 +853,42 @@ export async function resetTestDataAction(_prev: FormState, form: FormData): Pro
     "/",
     "/deals",
     "/my-listings",
-  ]);
+  ], "owner");
   if (done.error) return done;
   redirect("/admin/money?reset=1");
+}
+
+// ---------------------------------------------------------------------------
+// The staff team (owners only)
+// ---------------------------------------------------------------------------
+
+export async function inviteStaffAction(_prev: FormState, form: FormData): Promise<FormState & { done?: string }> {
+  const me = await requireAdmin("/admin/team", "owner");
+  const email = String(form.get("email") ?? "").trim().toLowerCase();
+  const role = String(form.get("role") ?? "");
+  try {
+    await inviteStaff(me, email, role);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message, values: formValues(form) };
+    throw e;
+  }
+  await logStaffAction(me.id, "Invited someone to staff", { type: "staff", id: email }, { role });
+  flushEmailsSoon();
+  revalidatePath("/admin/team");
+  return { done: email };
+}
+
+export async function removeStaffAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const me = await requireAdmin("/admin/team", "owner");
+  const email = String(form.get("email") ?? "").trim().toLowerCase();
+  try {
+    await removeStaff(me, email);
+  } catch (e) {
+    if (e instanceof DealError) return { error: e.message };
+    throw e;
+  }
+  await logStaffAction(me.id, "Removed someone from staff", { type: "staff", id: email });
+  flushEmailsSoon();
+  revalidatePath("/admin/team");
+  return {};
 }

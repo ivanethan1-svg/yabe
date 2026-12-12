@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@/db";
 import {
@@ -42,7 +42,7 @@ import {
   shipDeadline,
 } from "./deal-rules";
 import { bookDealClosed, bookPayment, bookRefund, bookSellerClawback, bookSellerFeeReversal, raiseIssue } from "./books";
-import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
+import { check, DealError, expireOpenCheckouts, hasOpenChargeback, lockDeal, nameOf, note, OPEN_CHARGEBACK_BLOCK, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
 import {
   BUYER_PROTECTION_LABEL,
@@ -69,6 +69,8 @@ import {
   PAY_WITHIN_HOURS,
   PAYOUT_FAILURES_BEFORE_ALERT,
   PICKUP_AUTO_CONFIRM_DAYS,
+  PICKUP_CODE_TRIES_PER_HOUR,
+  type ProblemKind,
   RETURN_INSPECTION_DAYS,
   SHIP_WITHIN_BUSINESS_DAYS,
   SHIPS_TO_COUNTRIES,
@@ -76,7 +78,9 @@ import {
   TAX_CODE_BUYER_PROTECTION,
   TAX_CODE_ITEM,
   TAX_CODE_SHIPPING,
+  UNCONFIRMED_PICKUP_REASON,
 } from "./rules";
+import { pickupCodeMatches } from "./pickup-code";
 import { recordPriceEvent } from "./price-data";
 import { defaultParcel } from "./shipping-quote";
 import { buyLabel, LabelError, labelUrl, OverBudgetError, refundLabel, shippoConfigured, trackingStatus } from "./shippo";
@@ -93,6 +97,7 @@ import {
   type Parcel,
 } from "./label-rules";
 import { stripeIsLive } from "./mode";
+import { allowAttempt } from "./rate-limit";
 import { getStripe } from "./stripe";
 
 // How money moves (Stripe Connect, "separate charges and transfers"):
@@ -227,6 +232,7 @@ export async function startCheckout(dealId: string, buyerId: string, origin: str
   return db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canPay(facts, role));
+    if (await hasOpenChargeback(tx, buyerId)) throw new DealError(OPEN_CHARGEBACK_BLOCK);
     const [l] = await tx.select({ title: listing.title }).from(listing).where(eq(listing.id, d.listingId));
     const [buyer] = await tx.select({ email: user.email }).from(user).where(eq(user.id, buyerId));
     const protection = buyerProtectionFee(d.priceCents);
@@ -378,8 +384,9 @@ export async function onCheckoutCompleted(sessionId: string) {
       `${buyer} paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until delivery. ` +
         `The seller has ${SHIP_WITHIN_BUSINESS_DAYS} business days to ship or hand it over.`,
     );
-    const by = shipDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+    const by = shipDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/Chicago" });
     const pickup = isPickupOnly(facts.category);
+    const newSeller = isNewSeller(await sellerPaidSales(tx, d.sellerId));
     await emailDealParty(
       tx,
       d.id,
@@ -389,7 +396,10 @@ export async function onCheckoutCompleted(sessionId: string) {
         (pickup
           ? `Meet up and hand the item over by ${by}.`
           : `Ship by ${by}. Open the deal to get your prepaid label.`) +
-        `\n\nYou're paid ${formatMoney(sellerPayout(d.priceCents))} when ${buyer} confirms it's as described, or ${DISPUTE_WINDOW_DAYS} days after delivery.`,
+        `\n\nYou're paid ${formatMoney(sellerPayout(d.priceCents))} ` +
+        (newSeller
+          ? `${NEW_SELLER_PAYOUT_DAYS} days after ${pickup ? "the pickup" : "delivery"} if no problem is reported. Your first ${NEW_SELLER_SALES} sales on Yabe have this longer wait.`
+          : `when ${buyer} confirms it's as described, or ${DISPUTE_WINDOW_DAYS} days after ${pickup ? "the pickup" : "delivery"}.`),
     );
     await emailDealParty(
       tx,
@@ -397,7 +407,7 @@ export async function onCheckoutCompleted(sessionId: string) {
       "buyer",
       "Payment received",
       `You paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until you have the item. The seller has until ${by} to ${pickup ? "hand it over" : "ship"}. ` +
-        `If they haven't by ${autoRefundDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}, Yabe refunds you automatically.`,
+        `If they haven't by ${autoRefundDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/Chicago" })}, Yabe refunds you automatically.`,
     );
   });
 }
@@ -664,6 +674,34 @@ export async function testScanPackage(dealId: string) {
   await onCarrierStatus(s, "TRANSIT");
 }
 
+/**
+ * Local pickup, the normal way: the seller types the code the buyer gave them at the
+ * hand-over. That proves the buyer was there, so it counts as picked up at once and the
+ * buyer's problem window starts.
+ */
+export async function handOverWithCode(dealId: string, sellerId: string, code: string) {
+  // Counted before the check, so wrong guesses run out: 5 tries an hour against 10,000 codes.
+  if (!(await allowAttempt(`pickup-code:${dealId}`, PICKUP_CODE_TRIES_PER_HOUR, 60 * 60))) {
+    throw new DealError("Too many wrong codes. Wait an hour, or ask the buyer to confirm the pickup on their side.");
+  }
+  await db.transaction(async (tx) => {
+    const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
+    // Also allowed after "handed over without a code": the buyer found their code later.
+    if (!(d.stage === "shipped" && role === "seller" && isPickupOnly(facts.category))) check(canHandOver(facts, role));
+    if (!pickupCodeMatches(d.id, code)) {
+      throw new DealError("That's not the buyer's pickup code. Ask them to read it from their deal page.");
+    }
+    const now = new Date();
+    if (!d.shippedAt) await tx.update(deal).set({ shippedAt: now }).where(eq(deal.id, d.id));
+    await setDelivered(tx, d.id, `${await nameOf(tx, sellerId)} entered ${await nameOf(tx, d.buyerId)}'s pickup code, so it's picked up.`, now);
+  });
+}
+
+/**
+ * Local pickup without the buyer's code (they lost it, or their phone died). The buyer must
+ * then confirm on their side. If they don't, Yabe staff decide: it never counts as picked
+ * up on the seller's word alone.
+ */
 export async function markHandedOver(dealId: string, sellerId: string) {
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
@@ -671,20 +709,20 @@ export async function markHandedOver(dealId: string, sellerId: string) {
     const now = new Date();
     await tx.update(deal).set({ stage: "shipped", shippedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
     const seller = await nameOf(tx, sellerId);
-    const by = pickupAutoConfirmAt(now).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const by = pickupAutoConfirmAt(now).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
     await note(
       tx,
       d.id,
-      `${seller} says they handed it over in person. ${await nameOf(tx, d.buyerId)}, confirm you picked it up ` +
-        `(or report a problem if you didn't get it). If neither happens by ${by}, it counts as picked up.`,
+      `${seller} says they handed it over in person, without the pickup code. ${await nameOf(tx, d.buyerId)}, confirm you picked it up ` +
+        `(or report a problem if you didn't get it). If neither happens by ${by}, Yabe staff review it and decide.`,
     );
     await emailDealParty(
       tx,
       d.id,
       "buyer",
       `${seller} says you have it`,
-      `${seller} marked the item as handed over to you. If you have it, confirm the pickup. If you didn't get it, report a problem. ` +
-        `If you do neither by ${by}, Yabe counts it as picked up and you then have ${DISPUTE_WINDOW_DAYS} more days to report a problem.`,
+      `${seller} marked the item as handed over to you, without your pickup code. If you have it, confirm the pickup. If you didn't get it, report a problem. ` +
+        `If you do neither by ${by}, Yabe staff review the deal and decide who gets the money.`,
       "Confirm or report",
     );
   });
@@ -733,7 +771,7 @@ async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date(
   await tx.update(deal).set({ stage: "delivered", deliveredAt: now, updatedAt: now }).where(eq(deal.id, dealId));
   const [{ sellerId }] = await tx.select({ sellerId: deal.sellerId }).from(deal).where(eq(deal.id, dealId));
   const sales = await sellerPaidSales(tx, sellerId);
-  const until = disputeDeadline(now).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const until = disputeDeadline(now).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
   await note(
     tx,
     dealId,
@@ -1138,10 +1176,25 @@ export async function confirmReceipt(dealId: string, buyerId: string, now = new 
   });
 }
 
-export async function reportProblem(dealId: string, buyerId: string, reason: string) {
+/**
+ * `kind` "not_as_described" needs a photo of the problem from the buyer in the chat first
+ * (sent after the item arrived), so a report can't be filed on words alone.
+ */
+export async function reportProblem(dealId: string, buyerId: string, reason: string, kind: ProblemKind = "not_received") {
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, buyerId);
     check(canReportProblem(facts, role));
+    if (kind === "not_as_described") {
+      const since = d.deliveredAt ?? d.shippedAt ?? d.paidAt ?? d.createdAt;
+      const [{ has }] = await tx
+        .select({ has: sql<boolean>`count(*) > 0` })
+        .from(message)
+        .where(and(eq(message.dealId, d.id), eq(message.senderId, buyerId), isNotNull(message.photoKey), gte(message.createdAt, since)));
+      if (!has) {
+        throw new DealError("Add a photo of the problem in the chat first (the photo button under the messages), then report it here.");
+      }
+    }
+    reason = `${kind === "not_as_described" ? "Not as described" : "Didn't get it"}: ${reason}`;
     const now = new Date();
     await tx.update(deal).set({ stage: "disputed", updatedAt: now }).where(eq(deal.id, d.id));
     await tx.insert(dispute).values({ dealId: d.id, openedById: buyerId, reason });
@@ -1742,7 +1795,7 @@ async function chargebackEvidence(dealId: string): Promise<Stripe.DisputeUpdateP
     `Yabe deal ${d.id}. The buyer posted a wanted listing for "${l.title}" and agreed on ${formatMoney(d.priceCents)} with the seller in Yabe's chat.`,
     `Buyer confirmed the deal: ${stamp(d.buyerConfirmedAt)}. Buyer paid: ${stamp(d.paidAt)}.`,
     isPickupOnly(l.category)
-      ? `Local pickup. Seller marked it handed over: ${stamp(d.shippedAt)}. Buyer confirmed the pickup (or the ${PICKUP_AUTO_CONFIRM_DAYS}-day confirm window passed): ${stamp(d.deliveredAt)}.`
+      ? `Local pickup. Seller marked it handed over: ${stamp(d.shippedAt)}. Picked up (the seller entered the buyer's pickup code, or the buyer confirmed): ${stamp(d.deliveredAt)}.`
       : `Shipped with a Yabe prepaid label to the buyer's checkout address: ${stamp(d.shippedAt)}. ` +
         (out ? `${out.carrier} tracking ${out.trackingNumber}, status "${out.trackingStatus ?? "unknown"}"${out.signatureRequired ? ", signature required on delivery" : ""}. ` : "") +
         `Delivered: ${stamp(d.deliveredAt)}.`,
@@ -1912,21 +1965,42 @@ export async function refundUnshippedDeals(now = new Date()) {
   });
 }
 
-/** Local pickups the buyer neither confirmed nor reported within 3 days of the hand-over count as picked up. */
-export async function autoConfirmPickups(now = new Date()) {
+/**
+ * Local pickups the seller marked handed over without the buyer's code, and the buyer neither
+ * confirmed nor reported within 3 days: staff decide. The money stays held until they do.
+ */
+export async function escalateUnconfirmedPickups(now = new Date()) {
   const rows = await db
     .select({ id: deal.id })
     .from(deal)
     .innerJoin(listing, eq(listing.id, deal.listingId))
     .where(and(eq(deal.stage, "shipped"), inArray(listing.category, [...PICKUP_ONLY])));
-  return eachDeal(rows.map((r) => r.id), "Pickup auto-confirm", async (tx, id) => {
+  return eachDeal(rows.map((r) => r.id), "Unconfirmed pickup", async (tx, id) => {
     const { d, facts } = await lockDeal(tx, id, null);
     if (!pickupAutoConfirmDue({ stage: d.stage, category: facts.category, shippedAt: d.shippedAt }, now)) return false;
-    await setDelivered(
+    await tx.update(deal).set({ stage: "disputed", updatedAt: now }).where(eq(deal.id, d.id));
+    const [seller, buyer] = await Promise.all([nameOf(tx, d.sellerId), nameOf(tx, d.buyerId)]);
+    await tx.insert(dispute).values({
+      dealId: d.id,
+      openedById: d.sellerId,
+      reason: `${UNCONFIRMED_PICKUP_REASON}: ${seller} marked it handed over without the pickup code, and ${buyer} didn't confirm or report a problem within ${PICKUP_AUTO_CONFIRM_DAYS} days.`,
+    });
+    await note(
       tx,
       d.id,
-      `The buyer didn't confirm or report a problem within ${PICKUP_AUTO_CONFIRM_DAYS} days of the hand-over, so it counts as picked up.`,
-      now,
+      `${buyer} didn't confirm the pickup or report a problem within ${PICKUP_AUTO_CONFIRM_DAYS} days, and there was no pickup code. ` +
+        "The money stays on hold while Yabe staff review it. Both of you: reply here with anything that shows the hand-over happened (or didn't), like photos or messages.",
+    );
+    const body =
+      `The pickup wasn't confirmed with the pickup code or by ${buyer}, so Yabe staff are reviewing the deal. The money stays on hold. ` +
+      "Reply in the deal chat with anything that helps, like photos or messages from the meet-up.";
+    await emailDealParty(tx, d.id, "buyer", "Yabe is reviewing your pickup", body, "Open the deal");
+    await emailDealParty(tx, d.id, "seller", "Yabe is reviewing the pickup", body, "Open the deal");
+    await emailAdmins(
+      tx,
+      "A pickup needs your decision",
+      `${seller} marked a ${formatMoney(d.priceCents)} pickup as handed over without the buyer's code, and ${buyer} has said nothing for ${PICKUP_AUTO_CONFIRM_DAYS} days. Decide who gets the money.`,
+      { href: `/admin/deals/${d.id}`, label: "Review it" },
     );
     return true;
   });
@@ -2163,7 +2237,7 @@ async function notePayoutFailure(dealId: string, error: unknown) {
 export async function runDailyJobs(now = new Date()) {
   const unpaid = await cancelUnpaidDeals(now);
   const unshipped = await refundUnshippedDeals(now);
-  const pickups = await autoConfirmPickups(now);
+  const pickups = await escalateUnconfirmedPickups(now);
   const tracking = await recheckShipments(now);
   const unscanned = await handleUnscannedLabels(now);
   const returns = await refundInspectedReturns(now);
@@ -2172,7 +2246,7 @@ export async function runDailyJobs(now = new Date()) {
   return {
     cancelledUnpaid: unpaid.done.length,
     refundedUnshipped: unshipped.done.length,
-    pickupsConfirmed: pickups.done.length,
+    pickupsToStaff: pickups.done.length,
     deliveredOnRecheck: tracking.delivered.done.length,
     flaggedLost: tracking.flagged.done.length,
     remindedNoScan: unscanned.reminded.done.length,
