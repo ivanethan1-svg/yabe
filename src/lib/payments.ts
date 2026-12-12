@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { db } from "@/db";
 import {
@@ -78,8 +78,20 @@ import {
   TAX_CODE_SHIPPING,
 } from "./rules";
 import { recordPriceEvent } from "./price-data";
-import { PARCELS } from "./shipping-quote";
-import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
+import { defaultParcel } from "./shipping-quote";
+import { buyLabel, LabelError, labelUrl, OverBudgetError, refundLabel, shippoConfigured, trackingStatus } from "./shippo";
+import {
+  BOX_EXTRA_COVERED_CENTS,
+  isScanned,
+  labelBudgetCents,
+  SCANNED_STATUSES,
+  noScanCancelAt,
+  noScanCancelDue,
+  noScanReminderDue,
+  sameParcel,
+  type LabelPrint,
+  type Parcel,
+} from "./label-rules";
 import { stripeIsLive } from "./mode";
 import { getStripe } from "./stripe";
 
@@ -439,25 +451,48 @@ export async function markShipped(dealId: string, sellerId: string, carrier: str
 
 /**
  * The seller buys Yabe's prepaid label (Yabe pays for it from the shipping the
- * buyer paid). Saves the seller's return address for next time.
+ * buyer paid). `box` is the seller's real box when it differs from Yabe's guess;
+ * Yabe covers up to BOX_EXTRA_COVERED_CENTS more than the buyer paid for it.
+ * Saves the seller's return address and print choice for next time.
  */
-export async function buyYabeLabel(dealId: string, sellerId: string, from: Address) {
+export async function buyYabeLabel(
+  dealId: string,
+  sellerId: string,
+  from: Address,
+  choice: { box?: Parcel; print?: LabelPrint } = {},
+) {
   await db.transaction(async (tx) => {
     const { d, facts, role } = await lockDeal(tx, dealId, sellerId);
     check(canMarkShipped(facts, role));
     if (!d.shipTo) throw new DealError("The buyer's address is missing. Contact Yabe support.");
-    const parcel = PARCELS[facts.category as keyof typeof PARCELS] ?? PARCELS.Electronics;
+    const guess = defaultParcel(facts.category);
+    const parcel = choice.box ?? guess;
+    const print = choice.print ?? "paper";
     const signature = isHighValue(d.priceCents);
     let label;
     try {
       const [me] = await tx.select({ email: user.email }).from(user).where(eq(user.id, sellerId));
-      label = await buyLabel({ from: { ...from, email: me.email }, to: d.shipTo, parcel, signature, dealId: d.id });
+      label = await buyLabel({
+        from: { ...from, email: me.email },
+        to: d.shipTo,
+        parcel,
+        signature,
+        dealId: d.id,
+        print,
+        maxCostCents: labelBudgetCents(d.shippingCents, !sameParcel(parcel, guess)),
+      });
     } catch (e) {
+      if (e instanceof OverBudgetError) {
+        throw new DealError(
+          `A label for this box costs ${formatMoney(e.costCents)}. The buyer paid ${formatMoney(d.shippingCents)} for shipping, ` +
+            `and Yabe covers up to ${formatMoney(BOX_EXTRA_COVERED_CENTS)} more. Try a smaller or lighter box, or contact Yabe support if the item won't fit.`,
+        );
+      }
       if (e instanceof LabelError) throw new DealError(`Couldn't buy the label: ${e.message}`);
       throw e;
     }
     const now = new Date();
-    await tx.update(user).set({ shipFrom: from, updatedAt: now }).where(eq(user.id, sellerId));
+    await tx.update(user).set({ shipFrom: from, labelPrint: print, updatedAt: now }).where(eq(user.id, sellerId));
     await tx.insert(shipment).values({
       dealId: d.id,
       shippoTransactionId: label.transactionId,
@@ -467,34 +502,101 @@ export async function buyYabeLabel(dealId: string, sellerId: string, from: Addre
       trackingUrl: label.trackingUrl,
       labelCostCents: label.costCents,
       signatureRequired: signature,
+      labelPrint: print,
+      parcel,
     });
     await tx
       .update(deal)
       .set({ stage: "shipped", shippedAt: now, carrier: label.carrier, trackingNumber: label.trackingNumber, updatedAt: now })
       .where(eq(deal.id, d.id));
+    const seller = await nameOf(tx, sellerId);
     await note(
       tx,
       d.id,
-      `${await nameOf(tx, sellerId)} printed a Yabe label: ${label.carrier} ${label.service}, tracking ${label.trackingNumber}` +
-        (signature ? ". A signature is required on delivery." : "."),
+      `${seller} made a Yabe label: ${label.carrier} ${label.service}, tracking ${label.trackingNumber}` +
+        (signature ? ". A signature is required on delivery." : ".") +
+        " It's on its way once USPS scans it.",
+    );
+    const by = d.paidAt ? longDay(shipDeadline(d.paidAt)) : null;
+    await emailDealParty(
+      tx,
+      d.id,
+      "seller",
+      print === "qr" ? "Your USPS QR code is ready" : "Your shipping label is ready",
+      (print === "qr"
+        ? "Open the deal to show the QR code at any Post Office counter. They print the label and stick it on for you."
+        : "Open the deal to print the label. Tape it flat on the biggest side of the box and cover or remove any old labels.") +
+        `\n\nThen drop it off at a Post Office${print === "qr" ? "" : ", a blue USPS box if it fits, or book a free USPS pickup at usps.com/pickup"}` +
+        `${by ? ` by ${by}` : ""}. You're done when USPS scans it.` +
+        `\n\nThe label is for a ${parcelText(parcel)} box. A bigger or heavier box can be charged extra by USPS.`,
+      print === "qr" ? "Show the QR code" : "Print the label",
     );
     await emailDealParty(
       tx,
       d.id,
       "buyer",
-      "Your item is shipping",
-      `${await nameOf(tx, sellerId)} printed the shipping label. It goes ${label.carrier}, tracking ${label.trackingNumber}.` +
+      "The seller made the shipping label",
+      `${seller} made the ${label.carrier} label (tracking ${label.trackingNumber}). You'll get an email when USPS scans the package.` +
         (signature ? " Someone needs to sign for it on delivery." : ""),
-      "Track it",
+      "Open the deal",
     );
   });
+}
+
+/** "14×10×6 in, 4 lb" */
+export function parcelText(p: Parcel) {
+  return `${p.inches.join("×")} in, ${p.lb} lb`;
+}
+
+function longDay(d: Date) {
+  return d.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/Chicago" });
+}
+
+/**
+ * The seller cancels their label before USPS has scanned it (wrong address, wrong
+ * box). Shippo refunds the unused label and the deal goes back to "paid", so the
+ * seller can make a new one. The ship-by date doesn't move.
+ */
+export async function cancelYabeLabel(dealId: string, sellerId: string) {
+  await db.transaction(async (tx) => {
+    const { d, role } = await lockDeal(tx, dealId, sellerId);
+    if (role !== "seller") throw new DealError("Only the seller can cancel the label.");
+    if (d.stage !== "shipped") throw new DealError("There's no label to cancel.");
+    const [s] = await tx
+      .select()
+      .from(shipment)
+      .where(and(eq(shipment.dealId, d.id), eq(shipment.isReturn, false), isNotNull(shipment.shippoTransactionId)))
+      .for("update");
+    if (!s) throw new DealError("There's no Yabe label to cancel.");
+    const status = (await trackingStatus(s.carrier, s.trackingNumber).catch(() => null)) ?? s.trackingStatus;
+    if (isScanned(status)) throw new DealError("USPS already scanned this package, so the label can't be cancelled.");
+    await voidLabel(tx, s);
+    const now = new Date();
+    await tx
+      .update(deal)
+      .set({ stage: "paid", shippedAt: null, carrier: null, trackingNumber: null, lostFlaggedAt: null, updatedAt: now })
+      .where(eq(deal.id, d.id));
+    await note(tx, d.id, `${await nameOf(tx, sellerId)} cancelled the label (${s.carrier} ${s.trackingNumber}). A new one is needed to ship.`);
+  });
+}
+
+/** Asks Shippo to refund an unused label and forgets it. */
+async function voidLabel(tx: Tx, s: typeof shipment.$inferSelect) {
+  try {
+    await refundLabel(s.shippoTransactionId!);
+  } catch (e) {
+    if (e instanceof LabelError) throw new DealError(e.message);
+    throw e;
+  }
+  // The refund shows on Shippo's bill, which is where label costs are booked from.
+  await tx.delete(shipment).where(eq(shipment.id, s.id));
 }
 
 /**
  * A fresh download link for the label this person prints: the seller's label
  * to the buyer, or the buyer's return label back to the seller.
  */
-export async function labelLinkFor(dealId: string, userId: string) {
+export async function labelLinkFor(dealId: string, userId: string, qr = false) {
   if (!/^[0-9a-f-]{36}$/i.test(dealId)) return null;
   const [d] = await db.select().from(deal).where(eq(deal.id, dealId));
   if (!d || (d.buyerId !== userId && d.sellerId !== userId)) return null;
@@ -504,7 +606,7 @@ export async function labelLinkFor(dealId: string, userId: string) {
     .select({ tx: shipment.shippoTransactionId })
     .from(shipment)
     .where(and(eq(shipment.dealId, dealId), eq(shipment.isReturn, isReturn), isNotNull(shipment.shippoTransactionId)));
-  return row?.tx ? labelUrl(row.tx) : null;
+  return row?.tx ? labelUrl(row.tx, qr) : null;
 }
 
 /**
@@ -521,12 +623,45 @@ export async function onTrackingUpdate(trackingNumber: string) {
 /** Re-reads one Yabe label's tracking from Shippo and acts on a delivery. */
 async function recheckShipment(s: typeof shipment.$inferSelect) {
   const status = await trackingStatus(s.carrier, s.trackingNumber);
-  await db.update(shipment).set({ trackingStatus: status, updatedAt: new Date() }).where(eq(shipment.id, s.id));
+  await onCarrierStatus(s, status);
+}
+
+/** Saves a carrier status. Tells the buyer when USPS first scans the package, and acts on a delivery. */
+async function onCarrierStatus(s: typeof shipment.$inferSelect, status: string | null) {
+  const now = new Date();
+  let firstScan = false;
+  if (isScanned(status)) {
+    // Only one caller (webhook or daily re-check) sees the package go from unscanned to scanned.
+    const rows = await db
+      .update(shipment)
+      .set({ trackingStatus: status, updatedAt: now })
+      .where(and(eq(shipment.id, s.id), or(isNull(shipment.trackingStatus), notInArray(shipment.trackingStatus, SCANNED_STATUSES))))
+      .returning({ id: shipment.id });
+    firstScan = rows.length > 0;
+  }
+  // "No status" (Shippo test mode, or a blip) never erases a status already seen.
+  if (status !== null) await db.update(shipment).set({ trackingStatus: status, updatedAt: now }).where(eq(shipment.id, s.id));
+  if (firstScan && !s.isReturn && status !== "DELIVERED") {
+    await db.transaction(async (tx) => {
+      await note(tx, s.dealId, `USPS scanned the package. It's on its way (tracking ${s.trackingNumber}).`);
+      await emailDealParty(tx, s.dealId, "buyer", "Your item is on its way", `USPS has the package. Tracking: ${s.carrier} ${s.trackingNumber}.`, "Track it");
+    });
+  }
   if (status !== "DELIVERED") return;
   const done = s.isReturn ? markReturnDelivered(s.dealId) : markDelivered(s.dealId);
   await done.catch((e) => {
     if (!(e instanceof DealError)) throw e; // already handled: nothing to do
   });
+}
+
+/** Test mode: pretend USPS scanned the seller's package. */
+export async function testScanPackage(dealId: string) {
+  const [s] = await db
+    .select()
+    .from(shipment)
+    .where(and(eq(shipment.dealId, dealId), eq(shipment.isReturn, false), isNotNull(shipment.shippoTransactionId)));
+  if (!s) throw new DealError("There's no Yabe label on this deal.");
+  await onCarrierStatus(s, "TRANSIT");
 }
 
 export async function markHandedOver(dealId: string, sellerId: string) {
@@ -1182,7 +1317,12 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
   if (!d.shipTo.phone) {
     throw new DealError("The carrier needs the buyer's phone number for a return label, and this deal doesn't have one. Choose a refund instead.");
   }
-  const parcel = PARCELS[l.category as keyof typeof PARCELS] ?? PARCELS.Electronics;
+  // The same box the seller shipped it in, when known. Buyers rarely have a label printer, so it's a paper label.
+  const [out] = await tx
+    .select({ parcel: shipment.parcel })
+    .from(shipment)
+    .where(and(eq(shipment.dealId, d.id), eq(shipment.isReturn, false)));
+  const parcel = out?.parcel ?? defaultParcel(l.category);
   let label;
   try {
     label = await buyLabel({
@@ -1191,6 +1331,7 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
       parcel,
       signature: isHighValue(d.priceCents),
       dealId: d.id,
+      print: "paper",
     });
   } catch (e) {
     if (e instanceof LabelError) throw new DealError(`Couldn't buy the return label: ${e.message}`);
@@ -1207,6 +1348,8 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     labelCostCents: label.costCents,
     signatureRequired: isHighValue(d.priceCents),
     isReturn: true,
+    labelPrint: "paper",
+    parcel,
   });
   await tx.update(deal).set({ stage: "returning", updatedAt: now }).where(eq(deal.id, d.id));
   const [p] = await tx
@@ -1824,6 +1967,93 @@ export async function recheckShipments(now = new Date()) {
   return out;
 }
 
+/**
+ * Labels USPS never scanned. Once the ship-by date has passed the seller is
+ * reminded; if USPS still hasn't scanned it by the day an unshipped deal would
+ * be refunded (and at least a day after the reminder), the label is cancelled
+ * and the buyer refunded, the same as a seller who never shipped.
+ */
+export async function handleUnscannedLabels(now = new Date()) {
+  const out = { reminded: outcome(), cancelled: outcome() };
+  if (!shippoConfigured()) return out;
+  const rows = await db
+    .select({ dealId: deal.id })
+    .from(shipment)
+    .innerJoin(deal, eq(deal.id, shipment.dealId))
+    .where(
+      and(
+        eq(deal.stage, "shipped"),
+        eq(shipment.isReturn, false),
+        isNotNull(shipment.shippoTransactionId),
+        or(isNull(shipment.trackingStatus), notInArray(shipment.trackingStatus, SCANNED_STATUSES)),
+      ),
+    );
+  for (const { dealId } of rows) {
+    let s: typeof shipment.$inferSelect | undefined;
+    let status: string | null;
+    try {
+      [s] = await db
+        .select()
+        .from(shipment)
+        .where(and(eq(shipment.dealId, dealId), eq(shipment.isReturn, false), isNotNull(shipment.shippoTransactionId)));
+      if (!s) continue;
+      // Read tracking fresh. If Shippo can't be reached, do nothing today rather than act on an old status.
+      status = (await trackingStatus(s.carrier, s.trackingNumber)) ?? s.trackingStatus;
+    } catch (e) {
+      console.error(`No-scan check failed for deal ${dealId}`, e);
+      out.reminded.failed.push(dealId);
+      continue;
+    }
+    const label = s;
+    const did = await eachDeal([dealId], "No-scan reminder", async (tx, id) => {
+      const { d } = await lockDeal(tx, id, null);
+      if (d.stage !== "shipped" || !d.paidAt) return false;
+      const facts = { paidAt: d.paidAt, labelAt: label.createdAt, trackingStatus: status, remindedAt: label.noScanRemindedAt };
+      if (!noScanReminderDue(facts, now)) return false;
+      await tx.update(shipment).set({ noScanRemindedAt: now }).where(eq(shipment.id, label.id));
+      const cancelOn = new Date(Math.max(noScanCancelAt(facts).getTime(), now.getTime() + 24 * 60 * 60 * 1000));
+      await emailDealParty(
+        tx,
+        d.id,
+        "seller",
+        "USPS hasn't scanned your package yet",
+        `The ship-by date has passed and USPS hasn't scanned the package (tracking ${label.trackingNumber}). ` +
+          `Drop it off at a Post Office today, or book a USPS pickup. If USPS hasn't scanned it by ${longDay(cancelOn)}, ` +
+          "Yabe cancels the label and refunds the buyer.\n\nIf you already dropped it off, it can take a day to show. Nothing else to do.",
+        "Open the deal",
+      );
+      return true;
+    });
+    out.reminded.done.push(...did.done);
+    out.reminded.failed.push(...did.failed);
+    const cancelled = await eachDeal([dealId], "No-scan cancel", async (tx, id) => {
+      const { d } = await lockDeal(tx, id, null);
+      if (d.stage !== "shipped" || !d.paidAt) return false;
+      const [fresh] = await tx.select().from(shipment).where(eq(shipment.id, label.id)).for("update");
+      if (!fresh) return false;
+      const facts = { paidAt: d.paidAt, labelAt: fresh.createdAt, trackingStatus: status, remindedAt: fresh.noScanRemindedAt };
+      if (!noScanCancelDue(facts, now)) return false;
+      if (d.chargeback === "open" || d.chargeback === "lost") return false; // staff decide (it's on their list)
+      await voidLabel(tx, fresh).catch((e) => {
+        // Shippo refused the refund: keep the label on record (its cost counts toward the seller's fee).
+        if (!(e instanceof DealError)) throw e;
+      });
+      await refundUnshipped(tx, d, "USPS never scanned the package after the seller made the label, so Yabe cancelled the deal.", null);
+      await emailAdmins(
+        tx,
+        "A deal was cancelled: label never scanned",
+        `USPS never scanned the ${formatMoney(d.priceCents)} package (${fresh.carrier} ${fresh.trackingNumber}), so Yabe refunded the buyer and asked Shippo to refund the label. ` +
+          "If the seller says they mailed it, check tracking: the buyer may still receive it.",
+        { href: `/admin/deals/${d.id}`, label: "See the deal" },
+      );
+      return true;
+    });
+    out.cancelled.done.push(...cancelled.done);
+    out.cancelled.failed.push(...cancelled.failed);
+  }
+  return out;
+}
+
 /** Refunds returns the seller had RETURN_INSPECTION_DAYS to check and didn't report a problem with. */
 export async function refundInspectedReturns(now = new Date()) {
   const due = await db
@@ -1904,6 +2134,7 @@ export async function runDailyJobs(now = new Date()) {
   const unshipped = await refundUnshippedDeals(now);
   const pickups = await autoConfirmPickups(now);
   const tracking = await recheckShipments(now);
+  const unscanned = await handleUnscannedLabels(now);
   const returns = await refundInspectedReturns(now);
   const payouts = await releaseDuePayouts(now);
   const fees = await collectStaleSellerCharges(now);
@@ -1913,6 +2144,8 @@ export async function runDailyJobs(now = new Date()) {
     pickupsConfirmed: pickups.done.length,
     deliveredOnRecheck: tracking.delivered.done.length,
     flaggedLost: tracking.flagged.done.length,
+    remindedNoScan: unscanned.reminded.done.length,
+    cancelledNoScan: unscanned.cancelled.done.length,
     refundedReturns: returns.done.length,
     released: payouts.released,
     feesTakenBack: fees.done.length,
@@ -1922,6 +2155,8 @@ export async function runDailyJobs(now = new Date()) {
       ...pickups.failed,
       ...tracking.delivered.failed,
       ...tracking.flagged.failed,
+      ...unscanned.reminded.failed,
+      ...unscanned.cancelled.failed,
       ...returns.failed,
       ...payouts.failed,
       ...fees.failed,

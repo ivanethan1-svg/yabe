@@ -1,6 +1,7 @@
 import "server-only";
 import type { Address } from "@/db/schema";
 import { stripeIsLive } from "@/lib/mode";
+import { shippoFileType, type LabelPrint, type Parcel } from "@/lib/label-rules";
 
 // Minimal client for Shippo's REST API (https://docs.goshippo.com).
 // Yabe uses it to buy prepaid labels and to check tracking.
@@ -53,6 +54,7 @@ type Transaction = {
   object_id: string;
   status: string;
   label_url?: string;
+  qr_code_url?: string;
   tracking_number?: string;
   tracking_url_provider?: string;
   messages?: { text: string }[];
@@ -68,15 +70,24 @@ export type Label = {
   costCents: number;
 };
 
-/** Gets rates for the parcel and buys the cheapest label. */
+/** The carriers Yabe quotes and buys labels from. */
+const QUOTE_CARRIERS = ["USPS"];
+
+/** Gets USPS rates for the parcel and buys the cheapest label. */
 export async function buyLabel(opts: {
   /** USPS requires the sender's email and phone. */
   from: Address & { email: string };
   to: Address;
-  parcel: { lb: number; inches: [number, number, number] };
+  parcel: Parcel;
   signature: boolean;
   dealId: string;
+  /** Paper (default), a 4x6 label printer, or a USPS QR code instead of a printed label. */
+  print?: LabelPrint;
+  /** Don't buy a label that costs more than this, in cents. */
+  maxCostCents?: number;
 }): Promise<Label> {
+  const print = opts.print ?? "paper";
+  const qr = print === "qr";
   const [length, width, height] = opts.parcel.inches;
   const shipment = await call<{ rates: Rate[]; messages?: { text: string }[] }>("/shipments/", {
     method: "POST",
@@ -84,25 +95,34 @@ export async function buyLabel(opts: {
       address_from: toShippo(opts.from),
       address_to: toShippo(opts.to),
       parcels: [{ length, width, height, distance_unit: "in", weight: opts.parcel.lb, mass_unit: "lb" }],
-      extra: opts.signature ? { signature_confirmation: "STANDARD" } : {},
+      extra: { ...(opts.signature ? { signature_confirmation: "STANDARD" } : {}), ...(qr ? { qr_code_requested: true } : {}) },
       metadata: `deal ${opts.dealId}`,
       async: false,
     },
   });
   // Cheapest first. A carrier can still refuse at purchase (for example a carrier
   // account that isn't activated), so fall back to the next few rates.
-  const rates = [...shipment.rates].sort((a, b) => Number(a.amount) - Number(b.amount)).slice(0, 3);
+  // Yabe quotes and buys USPS only: it's the carrier switched on in Shippo, and the only one with QR codes.
+  const rates = [...shipment.rates]
+    .filter((r) => QUOTE_CARRIERS.includes(r.provider.toUpperCase()))
+    .sort((a, b) => Number(a.amount) - Number(b.amount))
+    .slice(0, 3);
   if (rates.length === 0) {
     const why = shipment.messages?.map((m) => m.text).join(" ") || "No carrier could ship between these addresses.";
     throw new LabelError(why);
   }
+  const cheapest = Math.round(Number(rates[0].amount) * 100);
+  if (opts.maxCostCents !== undefined && cheapest > opts.maxCostCents) throw new OverBudgetError(cheapest);
   let rate: Rate | undefined;
   let tx: Transaction | undefined;
   const refusals: string[] = [];
   for (const r of rates) {
+    // A fallback rate that costs more than Yabe will pay isn't bought.
+    const cents = Math.round(Number(r.amount) * 100);
+    if (opts.maxCostCents !== undefined && cents > opts.maxCostCents) throw new OverBudgetError(cents);
     const t = await call<Transaction>("/transactions/", {
       method: "POST",
-      body: { rate: r.object_id, label_file_type: "PDF_4x6", async: false, metadata: `deal ${opts.dealId}` },
+      body: { rate: r.object_id, label_file_type: shippoFileType(print), async: false, metadata: `deal ${opts.dealId}` },
     });
     if (t.status === "SUCCESS" && t.label_url && t.tracking_number) {
       rate = r;
@@ -114,7 +134,7 @@ export async function buyLabel(opts: {
   if (!rate || !tx) {
     // A carrier that isn't switched on for Yabe says so, which helps nobody. Show the reason about the parcel or address.
     const useful = refusals.find((r) => !/not yet registered|activate account|account/i.test(r));
-    throw new LabelError(useful ?? refusals[refusals.length - 1]);
+    throw new LabelError(useful ?? refusals[refusals.length - 1] ?? "No carrier would issue a label for this box.");
   }
   return {
     transactionId: tx.object_id,
@@ -127,7 +147,6 @@ export async function buyLabel(opts: {
   };
 }
 
-const QUOTE_CARRIERS = ["USPS"];
 
 /**
  * The cheapest rate for a parcel between two US ZIP codes, in cents, with
@@ -159,10 +178,29 @@ export async function cheapestRateCents(opts: {
   return Math.min(...amounts);
 }
 
-/** Label download links expire, so fetch a fresh one each time. */
-export async function labelUrl(transactionId: string) {
+/** Label download links expire, so fetch a fresh one each time. `qr` asks for the USPS QR code instead. */
+export async function labelUrl(transactionId: string, qr = false) {
   const tx = await call<Transaction>(`/transactions/${encodeURIComponent(transactionId)}`);
-  return tx.label_url ?? null;
+  return (qr ? tx.qr_code_url : tx.label_url) ?? null;
+}
+
+/**
+ * Asks Shippo for the label's money back. Only unused labels are refunded:
+ * USPS checks over the next couple of weeks and Shippo credits the next bill.
+ * Safe to repeat: a second request answers ALREADY_REQUESTED.
+ */
+export async function refundLabel(transactionId: string) {
+  let r: { status?: string };
+  try {
+    r = await call<{ status?: string }>("/refunds/", { method: "POST", body: { transaction: transactionId, async: false } });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    // Shippo answers 400 for a label already refunded (or over 90 days old, which no open deal is).
+    if (/ 400 /.test(msg)) return "ALREADY_REQUESTED";
+    throw e;
+  }
+  if (r.status === "ERROR") throw new LabelError("Shippo couldn't refund this label.");
+  return r.status ?? "QUEUED";
 }
 
 /** The carrier's current status, e.g. TRANSIT or DELIVERED. Read from Shippo, never from a webhook body. */
@@ -180,3 +218,10 @@ export async function trackingStatus(carrier: string, trackingNumber: string) {
 
 /** The label couldn't be bought. The message is safe to show. */
 export class LabelError extends Error {}
+
+/** The cheapest label for this box costs more than Yabe will pay. */
+export class OverBudgetError extends LabelError {
+  constructor(readonly costCents: number) {
+    super("The label for this box costs more than Yabe covers.");
+  }
+}

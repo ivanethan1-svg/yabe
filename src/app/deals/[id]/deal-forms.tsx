@@ -68,38 +68,115 @@ export function ProblemForm({ dealId, isReturn = false }: { dealId: string; isRe
 
 type Addr = { name: string; street1: string; street2?: string; city: string; state: string; zip: string; phone?: string };
 
-/** Seller buys Yabe's prepaid label: confirm the return address, then print. */
-export function LabelForm({ dealId, saved, signature }: { dealId: string; saved: Addr | null; signature: boolean }) {
+type Box = { lb: number; inches: [number, number, number] };
+type Print = "paper" | "label_printer" | "qr";
+
+const PRINTS: { value: Print; label: string; hint: string }[] = [
+  { value: "paper", label: "Regular printer", hint: "8.5×11 paper. Cut out the label and tape it on." },
+  { value: "label_printer", label: "Label printer", hint: "4×6 sticker for a thermal label printer." },
+  { value: "qr", label: "No printer", hint: "Get a QR code. The Post Office prints the label for you." },
+];
+
+/**
+ * Seller buys Yabe's prepaid label: where it ships from, the box it goes in,
+ * and how they'll print it. Saved answers are filled in and folded away.
+ */
+export function LabelForm({
+  dealId,
+  saved,
+  savedPrint,
+  box,
+  signature,
+}: {
+  dealId: string;
+  saved: Addr | null;
+  savedPrint: Print | null;
+  box: Box;
+  signature: boolean;
+}) {
   const [state, run, pending] = useActionState<FormState, FormData>(buyLabelAction, {});
-  const [manual, setManual] = useState(false);
-  const v = { ...saved, ...state.values } as Partial<Record<keyof Addr, string>>;
-  if (manual) {
-    return (
-      <div style={{ display: "grid", gap: 8 }}>
-        <ShipForm dealId={dealId} />
-        <button className="btn ghost wide" onClick={() => setManual(false)}>Use a Yabe prepaid label instead</button>
-      </div>
-    );
-  }
+  const v = { ...saved, ...state.values } as Partial<Record<string, string>>;
+  const [editFrom, setEditFrom] = useState(!saved?.phone);
+  const [editBox, setEditBox] = useState(state.values?.boxChanged === "1");
+  const [print, setPrint] = useState<Print>((state.values?.print as Print) ?? savedPrint ?? "paper");
+  const hidden = (name: keyof Addr) => <input type="hidden" name={name} value={v[name] ?? ""} />;
   return (
-    <form action={run} style={{ display: "grid", gap: 10 }}>
+    <form action={run} style={{ display: "grid", gap: 12 }}>
       <input type="hidden" name="dealId" value={dealId} />
-      <b>Ship from</b>
-      <label>Name<input name="name" required autoComplete="name" defaultValue={v.name} /></label>
-      <label>Street<input name="street1" required autoComplete="address-line1" defaultValue={v.street1} /></label>
-      <label>Apt, suite (optional)<input name="street2" autoComplete="address-line2" defaultValue={v.street2} /></label>
-      <div className="two" style={{ gap: 10, gridTemplateColumns: "2fr 1fr 1.4fr" }}>
-        <label>City<input name="city" required autoComplete="address-level2" defaultValue={v.city} /></label>
-        <label>State<input name="state" required maxLength={2} autoComplete="address-level1" defaultValue={v.state} /></label>
-        <label>ZIP<input name="zip" required maxLength={5} inputMode="numeric" autoComplete="postal-code" defaultValue={v.zip} /></label>
-      </div>
-      <label>Phone (the carrier requires it)<input name="phone" required type="tel" autoComplete="tel" defaultValue={v.phone} /></label>
-      <button className="btn wide" disabled={pending}>{pending ? "Buying the label…" : "Get prepaid label"}</button>
+
+      <b>1. Ship from</b>
+      {editFrom ? (
+        <>
+          <label>Name<input name="name" required autoComplete="name" defaultValue={v.name} /></label>
+          <label>Street<input name="street1" required autoComplete="address-line1" defaultValue={v.street1} /></label>
+          <label>Apt, suite (optional)<input name="street2" autoComplete="address-line2" defaultValue={v.street2} /></label>
+          <div className="two" style={{ gap: 10, gridTemplateColumns: "2fr 1fr 1.4fr" }}>
+            <label>City<input name="city" required autoComplete="address-level2" defaultValue={v.city} /></label>
+            <label>State<input name="state" required maxLength={2} autoComplete="address-level1" defaultValue={v.state} /></label>
+            <label>ZIP<input name="zip" required maxLength={5} inputMode="numeric" autoComplete="postal-code" defaultValue={v.zip} /></label>
+          </div>
+          <label>Phone (USPS requires it)<input name="phone" required type="tel" autoComplete="tel" defaultValue={v.phone} /></label>
+        </>
+      ) : (
+        <div className="who" style={{ display: "grid", gap: 4 }}>
+          <span>
+            {v.name}, {v.street1}
+            {v.street2 ? `, ${v.street2}` : ""}, {v.city}, {v.state} {v.zip}
+          </span>
+          <button type="button" className="linkish" onClick={() => setEditFrom(true)}>Change</button>
+          {hidden("name")}
+          {hidden("street1")}
+          {hidden("street2")}
+          {hidden("city")}
+          {hidden("state")}
+          {hidden("zip")}
+          {hidden("phone")}
+        </div>
+      )}
+
+      <b>2. Your box</b>
+      {editBox ? (
+        <>
+          <input type="hidden" name="boxChanged" value="1" />
+          <div className="two" style={{ gap: 10, gridTemplateColumns: "repeat(4, 1fr)" }}>
+            <label>Length (in)<input name="length" required inputMode="decimal" defaultValue={state.values?.length ?? box.inches[0]} /></label>
+            <label>Width (in)<input name="width" required inputMode="decimal" defaultValue={state.values?.width ?? box.inches[1]} /></label>
+            <label>Height (in)<input name="height" required inputMode="decimal" defaultValue={state.values?.height ?? box.inches[2]} /></label>
+            <label>Weight (lb)<input name="lb" required inputMode="decimal" defaultValue={state.values?.lb ?? box.lb} /></label>
+          </div>
+          <small className="who">
+            Weigh it packed, and round up. If the label costs more than the buyer paid for shipping, Yabe covers up to $10 extra.
+          </small>
+          <button type="button" className="linkish" onClick={() => setEditBox(false)}>Use Yabe&apos;s size instead</button>
+        </>
+      ) : (
+        <div className="who" style={{ display: "grid", gap: 4 }}>
+          <span>
+            Up to {box.inches.join(" × ")} in and {box.lb} lb, packed. A bigger or heavier box can be charged extra by USPS.
+          </span>
+          <button type="button" className="linkish" onClick={() => setEditBox(true)}>My box is different</button>
+        </div>
+      )}
+
+      <b>3. How will you print it?</b>
+      <fieldset className="print-choice">
+        {PRINTS.map((p) => (
+          <label key={p.value}>
+            <input type="radio" name="print" value={p.value} checked={print === p.value} onChange={() => setPrint(p.value)} />
+            <span>
+              {p.label} <small className="who">· {p.hint}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <button className="btn wide" disabled={pending}>
+        {pending ? "Making the label…" : print === "qr" ? "Get prepaid QR code" : "Get prepaid label"}
+      </button>
       <small className="who">
         Free for you: the buyer already paid shipping.{signature ? " A signature will be required on delivery." : ""}
       </small>
       {state.error && <p className="alert" role="alert">{state.error}</p>}
-      <button type="button" className="btn ghost wide" onClick={() => setManual(true)}>I&apos;ll ship it myself</button>
     </form>
   );
 }

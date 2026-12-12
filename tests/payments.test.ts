@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { db } from "@/db";
-import { deal, dispute, emailOutbox, listing, moneyEntry, moneyIssue, payment, sellerCharge, sellerChargeCollection, staffAction, stripeEvent, user } from "@/db/schema";
+import { deal, dispute, emailOutbox, shipment, listing, moneyEntry, moneyIssue, payment, sellerCharge, sellerChargeCollection, staffAction, stripeEvent, user } from "@/db/schema";
 
 // A stand-in for Stripe that records what Yabe asks it to do.
 const calls: { method: string; args: unknown[] }[] = [];
@@ -152,14 +152,25 @@ const buyLabel = vi.fn<(opts: unknown) => Promise<object>>(async () => ({
   labelUrl: "https://shippo.test/label.pdf",
   costCents: 8_40,
 }));
-vi.mock("@/lib/shippo", () => ({
-  shippoConfigured: () => shippoOn,
-  buyLabel: (o: unknown) => buyLabel(o),
-  labelUrl: async () => "https://shippo.test/label.pdf",
-  trackingStatus: async () => carrierStatus,
-  cheapestRateCents: (o: unknown) => cheapestRate(o),
-  LabelError: class extends Error {},
-}));
+const refundLabel = vi.fn<(tx: string) => Promise<string>>(async () => "SUCCESS");
+vi.mock("@/lib/shippo", () => {
+  class LabelError extends Error {}
+  class OverBudgetError extends LabelError {
+    constructor(readonly costCents: number) {
+      super("over budget");
+    }
+  }
+  return {
+    shippoConfigured: () => shippoOn,
+    buyLabel: (o: unknown) => buyLabel(o),
+    labelUrl: async (_tx: string, qr?: boolean) => (qr ? "https://shippo.test/qr.png" : "https://shippo.test/label.pdf"),
+    trackingStatus: async () => carrierStatus,
+    cheapestRateCents: (o: unknown) => cheapestRate(o),
+    refundLabel: (tx: string) => refundLabel(tx),
+    LabelError,
+    OverBudgetError,
+  };
+});
 
 const { acceptListing, confirmDeal, getDealForUser, getMessages } = await import("@/lib/deals");
 const { createListing } = await import("@/lib/listings");
@@ -414,6 +425,123 @@ describe("shipping", () => {
     await payments.onTrackingUpdate("9400100000000000000001"); // repeats are harmless
     expect(await stage(dealId)).toBe("delivered");
     carrierStatus = "TRANSIT";
+  });
+});
+
+describe("seller labels", () => {
+  const from = { name: "Jordan", street1: "5 Main St", city: "Evanston", state: "IL", zip: "60201", phone: "3125550100" };
+  const subjectsTo = async (to: string) =>
+    (await db.select().from(emailOutbox).where(eq(emailOutbox.to, to))).map((e) => e.subject);
+  const lastOpts = () => buyLabel.mock.calls.at(-1)![0] as { parcel: { lb: number; inches: number[] }; print: string; maxCostCents?: number };
+
+  it("buys Yabe's box size with no limit, remembers the print choice, and emails both sides", async () => {
+    const { dealId } = await paidDeal();
+    await payments.buyYabeLabel(dealId, "jordan", from, { print: "qr" });
+    const opts = lastOpts();
+    expect(opts.parcel).toEqual({ lb: 4, inches: [14, 10, 6] }); // sneakers
+    expect(opts.print).toBe("qr");
+    expect(opts.maxCostCents).toBe(Infinity); // Yabe's own guess: Yabe always pays
+    const [j] = await db.select().from(user).where(eq(user.id, "jordan"));
+    expect(j.labelPrint).toBe("qr");
+    const [s] = await db.select().from(shipment).where(eq(shipment.dealId, dealId));
+    expect(s).toMatchObject({ labelPrint: "qr", parcel: { lb: 4, inches: [14, 10, 6] } });
+    expect(await subjectsTo("jordan@example.com")).toContainEqual(expect.stringMatching(/QR code is ready/));
+    expect(await subjectsTo("maya@example.com")).toContainEqual(expect.stringMatching(/made the shipping label/));
+    expect(await payments.labelLinkFor(dealId, "jordan", true)).toBe("https://shippo.test/qr.png");
+  });
+
+  it("a different box may cost up to $10 more than the buyer paid", async () => {
+    const { dealId } = await paidDeal();
+    const [d] = await db.select().from(deal).where(eq(deal.id, dealId));
+    await payments.buyYabeLabel(dealId, "jordan", from, { box: { lb: 9, inches: [20, 14, 10] }, print: "paper" });
+    expect(lastOpts().maxCostCents).toBe(d.shippingCents + 10_00);
+    expect(lastOpts().parcel).toEqual({ lb: 9, inches: [20, 14, 10] });
+  });
+
+  it("explains when the seller's box costs too much, and nothing is bought", async () => {
+    const { dealId } = await paidDeal();
+    const { OverBudgetError } = await import("@/lib/shippo");
+    buyLabel.mockRejectedValueOnce(new OverBudgetError(45_00));
+    await expect(
+      payments.buyYabeLabel(dealId, "jordan", from, { box: { lb: 40, inches: [30, 30, 30] }, print: "paper" }),
+    ).rejects.toThrow(/costs \$45\b.*covers up to \$10 more/);
+    expect(await stage(dealId)).toBe("paid");
+  });
+
+  it("the seller can cancel an unscanned label and make a new one", async () => {
+    const { dealId } = await paidDeal();
+    carrierStatus = "PRE_TRANSIT";
+    try {
+      await payments.buyYabeLabel(dealId, "jordan", from);
+      await expect(payments.cancelYabeLabel(dealId, "maya")).rejects.toThrow(/Only the seller/);
+      await payments.cancelYabeLabel(dealId, "jordan");
+      expect(refundLabel).toHaveBeenLastCalledWith("shippo_tx_1");
+      expect(await stage(dealId)).toBe("paid");
+      expect(await db.select().from(shipment).where(eq(shipment.dealId, dealId))).toHaveLength(0);
+      await payments.buyYabeLabel(dealId, "jordan", from); // a new label works
+      expect(await stage(dealId)).toBe("shipped");
+    } finally {
+      carrierStatus = "TRANSIT";
+    }
+  });
+
+  it("can't cancel a label USPS already scanned", async () => {
+    const { dealId } = await paidDeal();
+    await payments.buyYabeLabel(dealId, "jordan", from);
+    carrierStatus = "TRANSIT";
+    await expect(payments.cancelYabeLabel(dealId, "jordan")).rejects.toThrow(/already scanned/);
+    expect(await stage(dealId)).toBe("shipped");
+  });
+
+  it("tells the buyer once when USPS first scans it", async () => {
+    const { dealId } = await paidDeal();
+    await payments.buyYabeLabel(dealId, "jordan", from);
+    await payments.onTrackingUpdate("9400100000000000000001");
+    await payments.onTrackingUpdate("9400100000000000000001");
+    const onItsWay = (await subjectsTo("maya@example.com")).filter((t) => /on its way/.test(t));
+    expect(onItsWay).toHaveLength(1);
+  });
+
+  it("an unscanned label gets a reminder, then the deal is cancelled and refunded", async () => {
+    const { dealId } = await paidDeal();
+    shippoOn = true;
+    carrierStatus = "PRE_TRANSIT";
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      await payments.buyYabeLabel(dealId, "jordan", from);
+      // Before the ship-by date: nothing happens.
+      expect((await payments.handleUnscannedLabels(later(1))).reminded.done).toHaveLength(0);
+      const r1 = await payments.handleUnscannedLabels(later(6));
+      expect(r1.reminded.done).toEqual([dealId]);
+      expect(r1.cancelled.done).toHaveLength(0); // never on the same day as the reminder
+      expect(await subjectsTo("jordan@example.com")).toContainEqual(expect.stringMatching(/hasn't scanned/));
+      // Reminded once only.
+      expect((await payments.handleUnscannedLabels(later(6.5))).reminded.done).toHaveLength(0);
+      const r2 = await payments.handleUnscannedLabels(later(8));
+      expect(r2.cancelled.done).toEqual([dealId]);
+      expect(await stage(dealId)).toBe("cancelled");
+      expect(refundLabel).toHaveBeenLastCalledWith("shippo_tx_1");
+      expect(called("refunds.create")).toHaveLength(1); // the buyer got their money back
+      expect(await adminSubjects()).toContainEqual(expect.stringMatching(/label never scanned/));
+    } finally {
+      shippoOn = false;
+      carrierStatus = "TRANSIT";
+      delete process.env.ADMIN_EMAILS;
+    }
+  });
+
+  it("a scanned package is never cancelled for no scan", async () => {
+    const { dealId } = await paidDeal();
+    shippoOn = true;
+    carrierStatus = "TRANSIT";
+    try {
+      await payments.buyYabeLabel(dealId, "jordan", from);
+      await payments.handleUnscannedLabels(later(6));
+      expect(await payments.handleUnscannedLabels(later(10))).toMatchObject({ reminded: { done: [] }, cancelled: { done: [] } });
+      expect(await stage(dealId)).toBe("shipped");
+    } finally {
+      shippoOn = false;
+    }
   });
 });
 
