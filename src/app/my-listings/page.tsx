@@ -31,6 +31,9 @@ export default async function MyListingsPage() {
               {l.status === "open" && l.screening === "held" && (
                 <p className="who" style={{ margin: 0 }}>Waiting for a quick staff review before it goes on the board.</p>
               )}
+              {l.status === "open" && l.mode === "bids" && l.bidCount > 0 && (
+                <Link className="btn wide" href={`/listings/${l.id}`}>See {l.bidCount} bid{l.bidCount === 1 ? "" : "s"} and pick one</Link>
+              )}
               {l.status === "talking" && (
                 <Link className="btn wide" href={`/listings/${l.id}`}>Open the chat</Link>
               )}

@@ -38,6 +38,8 @@ export type DealFacts = {
   deliveredAt: Date | null;
   /** A seller counter-offer waiting for the buyer, in cents. */
   counterCents: number | null;
+  /** The buyer picked this seller's bid, so bidding set the price. */
+  fromBid?: boolean;
   /** The buyer already said it's as described (a new seller's payout is waiting). */
   receiptConfirmed?: boolean;
 };
@@ -48,11 +50,12 @@ const no = (reason: string): Verdict => ({ ok: false, reason });
 
 /** `openDeals`: how many deals this seller already has going that haven't shipped yet. */
 export function canAccept(
-  l: { status: string; buyerId: string; screening?: string; createdAt?: Date },
+  l: { status: string; buyerId: string; screening?: string; createdAt?: Date; mode?: string },
   sellerId: string,
   openDeals = 0,
 ): Verdict {
   if (l.buyerId === sellerId) return no("You can't accept your own listing.");
+  if (l.mode === "bids") return no("This post takes bids. Place a bid instead.");
   if (l.screening && l.createdAt && !listingVisible({ screening: l.screening, createdAt: l.createdAt })) {
     return no("This listing is being reviewed by Yabe staff.");
   }
@@ -198,6 +201,7 @@ export function canUndoConfirm(d: DealFacts, role: Role): Verdict {
 /** The seller proposes a different price while chatting. A new counter replaces a pending one. */
 export function canCounter(d: DealFacts, role: Role, cents: number): Verdict {
   if (role !== "seller") return no("Only the seller can make a counter-offer.");
+  if (d.fromBid) return no("The price was set by bidding, so counter-offers are off on this deal.");
   if (d.stage !== "talking") return no("The price is locked once both sides confirm.");
   if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Use a whole-dollar price.");
   if (cents < MIN_PRICE_CENTS || cents > MAX_PRICE_CENTS) return no(`Counter between ${formatMoney(MIN_PRICE_CENTS)} and ${formatMoney(MAX_PRICE_CENTS)}.`);

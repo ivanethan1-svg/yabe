@@ -17,8 +17,8 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
           <p className="kicker">The wanted board</p>
           <h1>Wanted right now</h1>
           <p className="sub">
-            Buyers post what they want and the price they will pay. Got it? Accept the offer, chat with the buyer,
-            and get paid when it arrives.
+            Buyers post what they want and the price they will pay. Got it? Accept the offer (or bid lower on posts
+            taking bids), chat with the buyer, and get paid when it arrives.
           </p>
         </div>
         <Link href="/post" className="btn accent">Post what you want</Link>
@@ -47,7 +47,9 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
               ) : l.status === "talking" ? (
                 <Link className="btn ghost wide" href={`/listings/${l.id}`}>In talks with a seller</Link>
               ) : (
-                <Link className="btn wide" href={`/listings/${l.id}`}>Have it? {formatMoney(l.priceCents)}</Link>
+                <Link className="btn wide" href={`/listings/${l.id}`}>
+                  {l.mode === "bids" ? "Have it? Place a bid" : `Have it? ${formatMoney(l.priceCents)}`}
+                </Link>
               )}
             </ListingCard>
           ))}

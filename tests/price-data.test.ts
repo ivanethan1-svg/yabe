@@ -147,6 +147,9 @@ describe("rules", () => {
     outcome: null,
     closeReason: null,
     lastBackOutReason: null,
+    mode: "flat",
+    bidders: 0,
+    lowestBidCents: null,
     ...over,
   });
 

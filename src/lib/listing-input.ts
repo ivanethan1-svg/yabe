@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { formatMoney } from "./money";
 import {
+  BIDDING_DAYS,
   CATEGORIES,
   CONDITIONS,
   MAX_PRICE_CENTS,
@@ -29,6 +30,16 @@ export const listingInput = z.object({
     .string()
     .trim()
     .regex(/^\d{5}$/, "Enter a 5-digit US ZIP code."),
+  /** "flat": sellers accept the price. "bids": the price is where bidding starts, and sellers bid down. */
+  mode: z.enum(["flat", "bids"]).default("flat"),
+  /** How many days bidding runs (bids only). */
+  biddingDays: z.preprocess(
+    (v) => (v === "" || v == null ? undefined : Number(v)),
+    z
+      .number()
+      .refine((n) => (BIDDING_DAYS as readonly number[]).includes(n), "Pick how long bidding runs.")
+      .default(BIDDING_DAYS[0]),
+  ),
 });
 
 export type ListingInput = z.output<typeof listingInput>;
@@ -39,7 +50,7 @@ export function parseListingForm(form: FormData):
   | { ok: true; data: ListingInput }
   | { ok: false; errors: FieldErrors } {
   const raw = Object.fromEntries(
-    ["title", "category", "price", "condition", "brand", "size", "details", "shipToZip"].map(
+    ["title", "category", "price", "condition", "brand", "size", "details", "shipToZip", "mode", "biddingDays"].map(
       (k) => [k, form.get(k) ?? undefined],
     ),
   );
