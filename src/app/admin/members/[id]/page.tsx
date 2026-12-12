@@ -4,13 +4,16 @@ import { renameMemberAction, suspendMemberAction, unsuspendMemberAction, waiveSe
 import { getMember, isStaffAccount, requireAdmin } from "@/lib/admin";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
+import { memberHistory } from "@/lib/member-log";
 import { memberReportHistory } from "@/lib/moderation";
 import { CaseList } from "../../reports/case-list";
 import { StaffForm } from "../../staff-form";
 
 export const metadata = { title: "Staff: member" };
 
-const day = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const TZ = "America/Chicago";
+const day = (d: Date) => d.toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric" });
+const when = (d: Date) => d.toLocaleString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default async function StaffMemberPage({ params }: PageProps<"/admin/members/[id]">) {
   const { id } = await params;
@@ -18,14 +21,15 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   const m = await getMember(decodeURIComponent(id));
   if (!m) notFound();
   const u = m.user;
-  const reports = await memberReportHistory(u.id);
+  const [reports, history] = await Promise.all([memberReportHistory(u.id), memberHistory(u.id)]);
+  const marks = history.filter((h) => h.tone === "mark").length;
   const staff = isStaffAccount(u);
   const owed = m.charges
     .filter((c) => !c.settledAt && !c.waivedAt)
     .reduce((sum, c) => sum + c.amountCents - c.collectedCents, 0);
   return (
     <>
-      <Link href="/admin" className="who">← Overview</Link>
+      <Link href="/admin/members" className="who">← Members</Link>
       <div className="head" style={{ marginTop: 8 }}>
         <div>
           <h1>{u.name}</h1>
@@ -44,6 +48,29 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
               Reports {u.name} filed: {reports.filed.total} ({reports.filed.upheld} upheld, {reports.filed.dismissed} dismissed)
             </p>
             <CaseList rows={reports.against} empty="None." />
+          </div>
+          <div id="history">
+            <h2 style={{ marginBottom: 12 }}>History ({history.length})</h2>
+            <p className="who" style={{ marginTop: 0 }}>
+              Refunds, chargebacks, reports and everything staff did to this account, newest first. Times are Central.
+              {marks === 0 && " Nothing is marked against them."}
+            </p>
+            <div className="tblwrap">
+              <table className="ledger">
+                <tbody>
+                  {history.map((h, i) => (
+                    <tr key={i}>
+                      <td style={{ whiteSpace: "nowrap" }} className="who">{when(h.at)}</td>
+                      <td>
+                        {h.tone === "mark" && <><span className="badge bad">mark</span> </>}
+                        {h.href ? <Link href={h.href}>{h.text}</Link> : h.text}
+                        {h.note && <div className="who">{h.note}</div>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
           <div>
             <h2 style={{ marginBottom: 12 }}>Deals ({m.deals.length})</h2>

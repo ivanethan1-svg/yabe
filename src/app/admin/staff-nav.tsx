@@ -6,12 +6,13 @@ import { usePathname } from "next/navigation";
 const TABS = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/reports", label: "Reports" },
+  { href: "/admin/members", label: "Members" },
   { href: "/admin/returns", label: "Returns & chargebacks" },
   { href: "/admin/money", label: "Money" },
   { href: "/admin/prices", label: "Price data" },
 ];
 
-/** The tab bar on every staff page. Deal and member pages light up Overview, where they're listed. */
+/** The tab bar on every staff page. Deal pages light up Overview, where they're listed. */
 export function StaffNav() {
   const path = usePathname();
   const current = TABS.slice(1).find((t) => path.startsWith(t.href))?.href ?? "/admin";
