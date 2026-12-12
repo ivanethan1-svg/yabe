@@ -119,6 +119,7 @@ export async function getListing(id: string): Promise<ListingView | null> {
  * `reason` is a key of CLOSE_REASONS; anything else is saved as no reason.
  */
 export async function closeListing(id: string, buyerId: string, reason?: string | null) {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return false;
   return db.transaction(async (tx) => {
     const rows = await tx
       .update(listing)

@@ -716,6 +716,12 @@ async function sellerPaidSales(tx: Tx, sellerId: string) {
   return u?.n ?? 0;
 }
 
+/** Whether staff suspended the deal's seller. Their payouts wait for staff (see releaseDuePayouts). */
+async function sellerSuspended(tx: Tx, sellerId: string) {
+  const [u] = await tx.select({ at: user.suspendedAt }).from(user).where(eq(user.id, sellerId));
+  return Boolean(u?.at);
+}
+
 /** A line for the seller about their longer payout wait, when they're new. */
 function newSellerLine(paidSales: number, payDay: Date) {
   return isNewSeller(paidSales)
@@ -1101,7 +1107,10 @@ export async function confirmReceipt(dealId: string, buyerId: string, now = new 
     const buyer = await nameOf(tx, buyerId);
     const sales = await sellerPaidSales(tx, d.sellerId);
     const payDay = payoutDueAt(d.deliveredAt ?? now, sales);
-    if (isNewSeller(sales) && now < payDay) {
+    // A suspended seller isn't paid automatically: the buyer's confirmation is saved and
+    // the daily job holds the payout for staff (see releaseDuePayouts).
+    const suspended = await sellerSuspended(tx, d.sellerId);
+    if (suspended || (isNewSeller(sales) && now < payDay)) {
       if (d.chargeback === "open" || d.chargeback === "lost") {
         throw new DealError("The buyer's bank is disputing this payment, so Yabe can't pay it out yet.");
       }
@@ -1113,7 +1122,9 @@ export async function confirmReceipt(dealId: string, buyerId: string, now = new 
         .update(deal)
         .set({ stage: "delivered", deliveredAt, receiptConfirmedAt: now, updatedAt: now })
         .where(eq(deal.id, d.id));
-      await note(tx, d.id, `${buyer} confirmed it's as described.${newSellerLine(sales, payDay)}`);
+      const line = suspended ? "" : newSellerLine(sales, payDay);
+      await note(tx, d.id, `${buyer} confirmed it's as described.${line}`);
+      if (suspended) return;
       await emailDealParty(
         tx,
         d.id,
@@ -2089,6 +2100,26 @@ export async function releaseDuePayouts(now = new Date()) {
         const sales = await sellerPaidSales(tx, d.sellerId);
         if (!autoReleaseDue(facts, sales, now)) return;
         if (d.chargeback === "open" || d.chargeback === "lost") return; // staff decide
+        // Staff suspended the seller (often for scamming): never pay them automatically.
+        // Staff end the deal (refund the buyer) or unsuspend the seller to let it pay.
+        if (await sellerSuspended(tx, d.sellerId)) {
+          const isNew = await raiseIssue(
+            tx,
+            `suspended-payout:${d.id}`,
+            `A ${formatMoney(sellerPayout(d.priceCents))} payout is on hold because the seller is suspended. End the deal from its staff page, or unsuspend the seller to let it pay out.`,
+            { dealId: d.id },
+          );
+          if (isNew) {
+            await emailAdmins(
+              tx,
+              "A payout to a suspended seller is on hold",
+              `A ${formatMoney(d.priceCents)} deal is due to pay its seller, but the seller is suspended, so Yabe didn't pay. ` +
+                "Decide on the deal's staff page: end it (refund the buyer) or unsuspend the seller to pay them.",
+              { href: `/admin/deals/${d.id}`, label: "See the deal" },
+            );
+          }
+          return;
+        }
         const why = d.receiptConfirmedAt
           ? `The buyer confirmed it's as described, and the ${NEW_SELLER_PAYOUT_DAYS}-day wait for new sellers is over.`
           : isNewSeller(sales)
