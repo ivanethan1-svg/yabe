@@ -20,6 +20,7 @@ const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, i
 
 const { auth } = await import("@/lib/auth");
 const { isAdmin, isStaffAccount } = await import("@/lib/admin");
+const { staffRoleOf } = await import("@/lib/staff");
 
 const linkIn = (text: string) => text.match(/https:\/\/\S+/)![0];
 const h = () => new Headers({ origin: "https://yabe.test" });
@@ -166,15 +167,17 @@ describe("staff sign-in codes", () => {
 });
 
 describe("staff", () => {
-  it("are listed in ADMIN_EMAILS and have confirmed their email", () => {
+  it("are the owners in ADMIN_EMAILS with a confirmed email, and need sign-in codes for staff powers", async () => {
     process.env.ADMIN_EMAILS = "Ethan@Example.com, other@example.com";
     try {
-      expect(isAdmin({ email: "ethan@example.com", emailVerified: true, twoFactorEnabled: true })).toBe(true);
-      expect(isAdmin({ email: "ethan@example.com", emailVerified: false, twoFactorEnabled: true })).toBe(false);
-      expect(isAdmin({ email: "maya@example.com", emailVerified: true, twoFactorEnabled: true })).toBe(false);
+      expect(await staffRoleOf({ email: "ethan@example.com", emailVerified: true })).toBe("owner");
+      expect(await staffRoleOf({ email: "ethan@example.com", emailVerified: false })).toBe(null);
+      expect(await staffRoleOf({ email: "maya@example.com", emailVerified: true })).toBe(null);
+      expect(isAdmin({ staffRole: "owner", twoFactorEnabled: true })).toBe(true);
       // Staff powers need sign-in codes on, not just a listed email.
-      expect(isAdmin({ email: "ethan@example.com", emailVerified: true, twoFactorEnabled: false })).toBe(false);
-      expect(isStaffAccount({ email: "ethan@example.com", emailVerified: true })).toBe(true);
+      expect(isAdmin({ staffRole: "owner", twoFactorEnabled: false })).toBe(false);
+      expect(isAdmin({ staffRole: null, twoFactorEnabled: true })).toBe(false);
+      expect(isStaffAccount({ staffRole: "owner" })).toBe(true);
       expect(isAdmin(null)).toBe(false);
     } finally {
       delete process.env.ADMIN_EMAILS;

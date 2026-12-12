@@ -70,10 +70,10 @@ export function envChecks(): SettingCheck[] {
   const staff = (process.env.ADMIN_EMAILS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   add(
     "env:staff",
-    "Staff emails",
+    "Owner emails",
     staff.length > 0,
-    `${staff.length} staff address${staff.length === 1 ? "" : "es"} get alerts.`,
-    "ADMIN_EMAILS is empty in Vercel, so no one gets alerts about chargebacks, failed payouts or problems.",
+    `${staff.length} owner address${staff.length === 1 ? "" : "es"} set in Vercel always get${staff.length === 1 ? "s" : ""} alerts. Invited staff are on the Team page.`,
+    "ADMIN_EMAILS is empty in Vercel, so there is no owner who can open Staff, and alerts about chargebacks, failed payouts or problems may reach no one.",
   );
   add(
     "env:site-url",

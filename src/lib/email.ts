@@ -1,8 +1,8 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, lt, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { db } from "@/db";
-import { deal, emailOutbox, listing, user } from "@/db/schema";
+import { deal, emailOutbox, listing, staffMember, user, type StaffRole } from "@/db/schema";
 import type { Tx } from "./deals";
 
 // Yabe's emails go out through Resend (resend.com). Set RESEND_API_KEY and
@@ -27,7 +27,7 @@ export function siteUrl() {
   return (process.env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, "");
 }
 
-/** Staff who see the admin pages and get an email about each reported problem. */
+/** The owners set in Vercel (ADMIN_EMAILS). They always have full staff access and can't be removed in the app. */
 export function adminEmails() {
   return (process.env.ADMIN_EMAILS ?? "")
     .split(",")
@@ -125,9 +125,24 @@ export async function emailDealParty(
   });
 }
 
-/** Queues an email to every staff address in ADMIN_EMAILS. */
-export async function emailAdmins(q: Q, subject: string, body: string, link?: Email["link"]) {
-  for (const to of adminEmails()) await queueEmail(q, { to, subject, body, link });
+/**
+ * Queues an email to Yabe staff. Owners and support get alerts by default; pass `to` to narrow it.
+ * The owners in ADMIN_EMAILS always count. Invited staff count once their account is confirmed
+ * and has sign-in codes on, so nothing internal goes to an address that never joined.
+ */
+export async function emailAdmins(q: Q, subject: string, body: string, link?: Email["link"], to: StaffRole[] = ["owner", "support"]) {
+  const invited = await q
+    .select({ email: staffMember.email })
+    .from(staffMember)
+    .innerJoin(user, eq(sql`lower(${user.email})`, staffMember.email))
+    .where(and(inArray(staffMember.role, to), eq(user.emailVerified, true), eq(user.twoFactorEnabled, true)));
+  const all = new Set([...(to.includes("owner") ? adminEmails() : []), ...invited.map((i) => i.email)]);
+  for (const address of all) await queueEmail(q, { to: address, subject, body, link });
+}
+
+/** Queues an email to owners only: staff changes, settings, anything support doesn't need. */
+export async function emailOwners(q: Q, subject: string, body: string, link?: Email["link"]) {
+  await emailAdmins(q, subject, body, link, ["owner"]);
 }
 
 const MAX_ATTEMPTS = 5;
