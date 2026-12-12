@@ -320,7 +320,7 @@ export function stepsFor(priceCents: number, category: string, sellerPaidSales =
     { title: "Chat and swap photos", detail: "Agree on condition and details" + (big ? ". Over $500 needs photo proof" : "") },
     { title: "Both confirm", detail: "Then the buyer pays and Yabe holds the money" },
     pickup
-      ? { title: "Local pickup", detail: "Meet up; the buyer confirms they picked it up" }
+      ? { title: "Local pickup", detail: "Meet up; the buyer gives the seller their pickup code" }
       : { title: "Seller ships", detail: big ? "Prepaid label, signature on delivery" : "Prepaid label, tracking in chat" },
     { title: pickup ? "Picked up" : "Delivered", detail: "Buyer has 3 days to report a problem" },
     {

@@ -160,3 +160,18 @@ describe("old seller fees", () => {
     expect(sellerChargeStale({ ...c, waivedAt: at(1) }, at(15))).toBe(false);
   });
 });
+
+describe("spotting talk of paying or meeting outside Yabe", () => {
+  it("catches payment apps, phone numbers and emails", async () => {
+    const { mentionsOffPlatform } = await import("@/lib/rules");
+    for (const t of ["venmo me", "I take Zelle", "cashapp works", "Cash App?", "call (512) 555-0142", "5125550142", "+1 512.555.0142", "email me at jo@example.com", "whatsapp?"]) {
+      expect(mentionsOffPlatform(t), t).toBe(true);
+    }
+  });
+  it("leaves ordinary deal talk alone", async () => {
+    const { mentionsOffPlatform } = await import("@/lib/rules");
+    for (const t of ["Size 10.5, worn twice", "Tracking 9400111899223033005282", "ZIP 78701-1234", "Model 555088-134 from 2019", "I'll pay today", "$1,250 is my best price"]) {
+      expect(mentionsOffPlatform(t), t).toBe(false);
+    }
+  });
+});

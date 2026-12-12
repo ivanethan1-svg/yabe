@@ -1,11 +1,12 @@
 import "server-only";
-import { and, eq, gte, inArray, isNotNull, ne, or } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, isNotNull, ne, notInArray, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import { deal, dispute, listing, moneyEntry, payment, sellerCharge, shipment, user, type JournalLine } from "@/db/schema";
 import { ACCOUNTS, INCOME_ACCOUNTS, netOf } from "./books";
 import { cardFeeEstimate } from "./money";
-import { CLAWBACK_REASON } from "./rules";
+import { emailAdmins } from "./email";
+import { CLAWBACK_REASON, REPEAT_TROUBLE_THRESHOLD } from "./rules";
 
 // The staff "Returns & chargebacks" numbers. Every figure comes from a record
 // Yabe already keeps (deals, problem reports, labels, payments, the books), so
@@ -16,7 +17,7 @@ const DAY = 24 * 60 * 60 * 1000;
 export const WINDOWS = [30, 90] as const;
 export type WindowDays = (typeof WINDOWS)[number];
 /** Members with this many incidents in 90 days are listed for a closer look. */
-export const REPEAT_THRESHOLD = 2;
+export const REPEAT_THRESHOLD = REPEAT_TROUBLE_THRESHOLD;
 /** The seller-charge reason for a payout taken back after a lost chargeback (counted as a chargeback instead). */
 
 export type Fault = "buyer" | "seller" | "none";
@@ -359,7 +360,8 @@ async function offenderList(chargebacks: { buyerId: string; sellerId: string; ou
       .select({ buyerId: deal.buyerId, decision: dispute.decision, fault: dispute.fault })
       .from(dispute)
       .innerJoin(deal, eq(deal.id, dispute.dealId))
-      .where(and(eq(dispute.status, "resolved"), gte(dispute.resolvedAt, since))),
+      // Cases the seller or Yabe opened (a return problem, an unconfirmed pickup) aren't the buyer's report.
+      .where(and(eq(dispute.status, "resolved"), gte(dispute.resolvedAt, since), eq(dispute.openedById, deal.buyerId))),
     db
       .select({ sellerId: sellerCharge.sellerId })
       .from(sellerCharge)
@@ -421,4 +423,38 @@ async function dealLists(paidDeals: PaidDeal[], chargebacks: { id: string }[]) {
       .filter((r) => r.chargeback)
       .sort((a, b) => (b.chargebackOpenedAt?.getTime() ?? 0) - (a.chargebackOpenedAt?.getTime() ?? 0)),
   };
+}
+
+/**
+ * Daily: emails staff once when a member reaches REPEAT_THRESHOLD returns or chargebacks in
+ * 90 days, and again each time they add another. Staff decide what to do (warn, suspend);
+ * nothing happens to the member automatically.
+ */
+export async function alertRepeatTrouble(now = new Date()) {
+  const { offenders } = await returnMetrics(now);
+  const ids = offenders.map((o) => o.memberId);
+  // Members who dropped back under the line start fresh, so a later relapse is told again.
+  await db
+    .update(user)
+    .set({ troubleAlerted: 0 })
+    .where(ids.length ? and(gt(user.troubleAlerted, 0), notInArray(user.id, ids)) : gt(user.troubleAlerted, 0));
+  if (ids.length === 0) return { alerted: 0 };
+  const seen = await db.select({ id: user.id, n: user.troubleAlerted }).from(user).where(inArray(user.id, ids));
+  const fresh = offenders.filter((o) => o.total > (seen.find((u) => u.id === o.memberId)?.n ?? 0));
+  if (fresh.length === 0) return { alerted: 0 };
+  const lines = fresh.map((o) => {
+    const what = (Object.entries(o.counts) as [Incident, number][]).map(([k, n]) => `${INCIDENT_LABEL[k].toLowerCase()}: ${n}`).join(", ");
+    return `• ${o.member?.name ?? "A member"} (${o.member?.email ?? o.memberId})${o.member?.suspendedAt ? ", already suspended" : ""}: ${o.total} in 90 days (${what})`;
+  });
+  await db.transaction(async (tx) => {
+    await emailAdmins(
+      tx,
+      fresh.length === 1 ? "A member keeps running into trouble on Yabe" : `${fresh.length} members keep running into trouble on Yabe`,
+      `These members now have ${REPEAT_THRESHOLD} or more returns, turned-down reports or chargebacks in the last 90 days:\n\n${lines.join("\n")}\n\n` +
+        "Nothing was done to them. Look at their deals and decide whether to warn or suspend.",
+      { href: "/admin/returns", label: "See the members" },
+    );
+    for (const o of fresh) await tx.update(user).set({ troubleAlerted: o.total }).where(eq(user.id, o.memberId));
+  });
+  return { alerted: fresh.length };
 }

@@ -11,7 +11,6 @@ import {
   confirmAction,
   confirmPickupAction,
   confirmReceiptAction,
-  handOverAction,
   payAction,
   testDeliverAction,
   testReturnDeliveredAction,
@@ -45,11 +44,12 @@ import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, RE
 import { requireUser } from "@/lib/session";
 import { BUYER_BACK_OUT_REASONS, SELLER_BACK_OUT_REASONS } from "@/lib/price-data-rules";
 import { Chat, type ChatLine } from "./chat";
-import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
+import { CounterForm, LabelForm, PickupCodeForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
 import { deal as dealTable, payment, shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
 import { flushEmailsSoon } from "@/lib/email";
+import { pickupCode } from "@/lib/pickup-code";
 import { shippoConfigured } from "@/lib/shippo";
 import { testToolsOn as testTools } from "@/lib/test-tools";
 import { isScanned, type LabelPrint, type Parcel } from "@/lib/label-rules";
@@ -310,7 +310,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           <>
             <p className="note"><b>{d.buyerName} paid.</b> {pickup ? "Meet up and hand it over" : "Ship it"} by {by}.</p>
             {pickup ? (
-              <ActionButton action={handOverAction} fields={fields} label="Mark handed over" confirmText="Confirm you handed the item to the buyer?" />
+              <PickupCodeForm dealId={d.id} buyerName={d.buyerName} />
             ) : shippoConfigured() ? (
               <LabelForm
                 dealId={d.id}
@@ -328,6 +328,13 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       return stack(
         <>
           {wait(`Waiting for ${otherName} to ${pickup ? "meet up" : "ship"} (by ${by})`)}
+          {pickup && (
+            <p className="note">
+              <b>Your pickup code: {pickupCode(d.id)}</b>
+              <br />
+              Give it to {otherName} only once the item is in your hands. It tells Yabe you picked it up, and starts your 3 days to report a problem.
+            </p>
+          )}
           {d.paidAt && (
             <small className="who">If nothing happens by {shortDate(autoRefundDeadline(d.paidAt))}, Yabe refunds you automatically.</small>
           )}
@@ -363,6 +370,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             ) : (
               <>
                 {wait(status)}
+                {inTransit && pickup && <PickupCodeForm dealId={d.id} buyerName={d.buyerName} late />}
                 {inTransit && x.hasYabeLabel && (
                   <a className="btn ghost wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
                     Print the label again
@@ -390,8 +398,9 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           {inTransit && pickup && (
             <>
               <p className="note">
-                <b>{otherName} says they handed it over.</b> Confirm once you have it. You then have 3 days to report a problem.
-                {d.shippedAt && ` If you do nothing, it counts as picked up on ${shortDate(pickupAutoConfirmAt(d.shippedAt))}.`}
+                <b>{otherName} says they handed it over, without your pickup code ({pickupCode(d.id)}).</b> Confirm once you have it. You
+                then have 3 days to report a problem. If you didn&apos;t get it, report a problem.
+                {d.shippedAt && ` If you do neither by ${shortDate(pickupAutoConfirmAt(d.shippedAt))}, Yabe staff review the deal and decide.`}
               </p>
               <ActionButton
                 action={confirmPickupAction}

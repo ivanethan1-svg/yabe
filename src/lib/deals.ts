@@ -18,7 +18,7 @@ import {
 import { emailDealParty } from "./email";
 import { formatMoney } from "./money";
 import { allowAttempt } from "./rate-limit";
-import { isPickupOnly, PAY_WITHIN_HOURS } from "./rules";
+import { isPickupOnly, mentionsOffPlatform, OFF_PLATFORM_WARNING, PAY_WITHIN_HOURS } from "./rules";
 import { isLocal, requoteForPrice } from "./shipping-quote";
 import { shippingQuote } from "./shipping-live";
 import { getStripe } from "./stripe";
@@ -238,6 +238,19 @@ export async function lockDeal(tx: Tx, dealId: string, userId: string | null) {
   return { d, facts, role };
 }
 
+export const OPEN_CHARGEBACK_BLOCK =
+  "Your bank is disputing a payment you made on Yabe. Until that's settled you can't post or pay for anything new. " +
+  "If you didn't mean to dispute it, tell your bank to withdraw it.";
+
+/** Whether this person's bank is disputing one of their Yabe payments right now. */
+export async function hasOpenChargeback(q: Pick<Tx, "select">, buyerId: string) {
+  const [{ open }] = await q
+    .select({ open: sql<boolean>`count(*) > 0` })
+    .from(deal)
+    .where(and(eq(deal.buyerId, buyerId), eq(deal.chargeback, "open")));
+  return open;
+}
+
 export async function nameOf(tx: Tx, userId: string) {
   const [u] = await tx.select({ name: user.name }).from(user).where(eq(user.id, userId));
   return u?.name ?? "Someone";
@@ -309,6 +322,15 @@ export async function sendMessage(
     check(canChat(d.stage));
     const [sent] = await tx.insert(message).values({ dealId, senderId: userId, ...content }).returning({ id: message.id });
     await tx.update(deal).set({ updatedAt: new Date() }).where(eq(deal.id, dealId));
+    // Talk of paying or meeting outside Yabe gets a warning both sides see, once per deal.
+    // The message itself still goes through: people also swap sizes and model numbers.
+    if ("body" in content && mentionsOffPlatform(content.body)) {
+      const [{ warned }] = await tx
+        .select({ warned: sql<boolean>`count(*) > 0` })
+        .from(message)
+        .where(and(eq(message.dealId, dealId), sql`${message.senderId} is null`, eq(message.body, OFF_PLATFORM_WARNING)));
+      if (!warned) await note(tx, dealId, OFF_PLATFORM_WARNING);
+    }
     // At most one "new message" email per deal and person every 30 minutes, so a chat doesn't flood their inbox.
     const other = d.buyerId === userId ? "seller" : "buyer";
     const otherId = other === "buyer" ? d.buyerId : d.sellerId;
