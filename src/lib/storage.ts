@@ -16,6 +16,8 @@ export async function savePhoto(key: string, bytes: Uint8Array, contentType: str
     await put(key, Buffer.from(bytes), { access: "private", contentType, addRandomSuffix: false });
     return;
   }
+  // On Vercel the local disk is thrown away after each request, so a photo saved there is lost.
+  if (process.env.VERCEL) throw new Error("Photo storage isn't connected (BLOB_READ_WRITE_TOKEN is missing in Vercel).");
   const file = path.join(LOCAL_DIR, key);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, bytes);

@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { emailOutbox, stripeEvent } from "@/db/schema";
 import { emailConfigured } from "@/lib/email";
 import { stripeIsLive } from "@/lib/mode";
+import { settingsCheck } from "@/lib/settings-check";
 import { lastSync } from "@/lib/stripe-sync";
 import { testToolsOn } from "@/lib/test-tools";
 
@@ -13,10 +14,12 @@ const HOUR = 60 * 60 * 1000;
 
 /**
  * The Staff page's "System check": the things that fail quietly. Each line is either fine or says
- * what to do. Nothing here calls Stripe or Shippo, so the page stays fast and can't break on them.
+ * what to do. The outside settings (Stripe, Shippo, Vercel) are asked live, each with a short
+ * time limit, so a setting fixed a minute ago shows as fixed and a slow service can't hang the page.
  */
 export async function systemCheck(now = new Date()): Promise<Check[]> {
   const checks: Check[] = [];
+  const outside = settingsCheck();
 
   // The daily job writes a books-check row each run, so its newest row is the job's heartbeat.
   const sync = await lastSync();
@@ -81,5 +84,6 @@ export async function systemCheck(now = new Date()): Promise<Check[]> {
       .join(" · "),
   });
 
+  for (const c of await outside) checks.push({ label: c.label, ok: c.ok, detail: c.detail });
   return checks;
 }

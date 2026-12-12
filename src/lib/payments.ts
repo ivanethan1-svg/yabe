@@ -71,6 +71,7 @@ import {
 } from "./rules";
 import { PARCELS } from "./shipping-quote";
 import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
+import { stripeIsLive } from "./mode";
 import { getStripe } from "./stripe";
 
 // How money moves (Stripe Connect, "separate charges and transfers"):
@@ -185,13 +186,18 @@ export async function onAccountUpdated(accountId: string) {
  * In test mode, checkout still works without it.
  */
 export async function salesTaxReady() {
-  const settings = await getStripe().tax.settings.retrieve();
-  if (settings.status === "active") return true;
-  if (process.env.STRIPE_SECRET_KEY?.startsWith("sk_live_")) {
-    throw new DealError("Payments are paused: sales tax isn't set up in Stripe yet. Contact Yabe support.");
+  const stripe = getStripe();
+  const settings = await stripe.tax.settings.retrieve();
+  if (!stripeIsLive()) {
+    if (settings.status !== "active") console.warn("Stripe Tax isn't set up (no head office address in Stripe), so checkout charges no sales tax.");
+    return settings.status === "active";
   }
-  console.warn("Stripe Tax isn't set up (no head office address in Stripe), so checkout charges no sales tax.");
-  return false;
+  // Live: Stripe Tax only charges tax where Yabe is registered. Without an active Texas
+  // registration it would quietly add $0 to every order, so payments stop instead.
+  const regs = settings.status === "active" ? await stripe.tax.registrations.list({ status: "active", limit: 100 }) : null;
+  const texas = regs?.data.some((r) => r.country === "US" && r.country_options.us?.state === "TX");
+  if (!texas) throw new DealError("Payments are paused: sales tax isn't set up in Stripe yet. Contact Yabe support.");
+  return true;
 }
 
 /** Opens a Stripe Checkout page for the buyer. Returns its URL. */

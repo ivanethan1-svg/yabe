@@ -4,6 +4,7 @@ import { emailAdmins, flushEmails } from "@/lib/email";
 import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
 import { forgetOldAttempts } from "@/lib/rate-limit";
+import { raiseSettingIssues, settingsCheck } from "@/lib/settings-check";
 import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
 
 /**
@@ -45,6 +46,13 @@ export async function GET(req: Request) {
   }
   await step("stale post checks", () => clearStalePending());
   const bankPayout = await step("bank payout", () => payYabeShare());
+  // Settings in Stripe, Shippo and Vercel that would quietly do the wrong thing if set wrong.
+  const settings = await step("settings check", async () => {
+    const checks = await settingsCheck();
+    const newIssues = await raiseSettingIssues(checks);
+    await emailNewIssues(newIssues);
+    return { failing: checks.filter((c) => !c.ok).map((c) => c.label), newIssues };
+  });
   const books = await step("books check", async () => {
     const r = await syncStripe();
     await emailNewIssues(r.newIssues);
@@ -65,7 +73,7 @@ export async function GET(req: Request) {
   await step("tidy-up", () => forgetOldAttempts());
   const emails = await step("emails", () => flushEmails(200));
   return Response.json(
-    { ok: problems.length === 0, problems, ...result, bankPayout, books, emailsSent: "sent" in emails ? emails.sent : 0 },
+    { ok: problems.length === 0, problems, ...result, bankPayout, settings, books, emailsSent: "sent" in emails ? emails.sent : 0 },
     { status: problems.length === 0 ? 200 : 500 },
   );
 }

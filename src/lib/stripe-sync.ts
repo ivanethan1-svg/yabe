@@ -303,15 +303,13 @@ export async function payoutSchedule() {
  */
 export async function payYabeShare(now = new Date()) {
   const schedule = await payoutSchedule();
-  if (schedule.interval !== "manual") {
-    await raiseIssue(
-      db,
-      `schedule:${bookDay(now)}`,
-      `Stripe is set to pay out Yabe's whole balance to the bank automatically (${schedule.interval}), sellers' held money included. ` +
-        "In Stripe, set payouts to manual (Settings, Payouts): Yabe then sends only its own share each day.",
-    );
-    return { paid: 0, skipped: `schedule is ${schedule.interval}` };
-  }
+  // The daily settings check raises (and later closes) the issue for this; here Yabe just doesn't pay.
+  if (schedule.interval !== "manual") return { paid: 0, skipped: `schedule is ${schedule.interval}` };
+  // Older runs raised one issue per day for this; close them now that it's fixed.
+  await db
+    .update(moneyIssue)
+    .set({ resolvedAt: now, resolution: "Fixed: Stripe payouts are manual now." })
+    .where(and(sql`${moneyIssue.key} like 'schedule:%'`, isNull(moneyIssue.resolvedAt)));
   if (schedule.status !== "enabled") return { paid: 0, skipped: `Stripe payouts are ${schedule.status} (no bank account yet?)` };
   const balance = await stripeBalance();
   const held = await heldForOpenDeals();

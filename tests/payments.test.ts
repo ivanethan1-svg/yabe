@@ -1468,7 +1468,13 @@ describe("checking the books against Stripe", () => {
     stripeAvailable = 500_00;
     expect((await (await sync()).payYabeShare(new Date())).paid).toBe(0);
     expect(called("payouts.create")).toHaveLength(0);
-    expect((await db.select().from(moneyIssue))[0].message).toMatch(/set payouts to manual/);
+    // The daily settings check is what raises it, once, and closes it when fixed.
+    const { settingsCheck, raiseSettingIssues } = await import("@/lib/settings-check");
+    const payouts = (await settingsCheck()).find((c) => c.key === "stripe:payouts")!;
+    expect(payouts.ok).toBe(false);
+    expect(payouts.detail).toMatch(/set the schedule to Manual/);
+    expect(await raiseSettingIssues([payouts])).toBe(1);
+    expect((await db.select().from(moneyIssue))[0].message).toMatch(/set the schedule to Manual/);
   });
 });
 
