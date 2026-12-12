@@ -50,6 +50,8 @@ export type DealView = {
   sellerSentPhoto: boolean;
   sellerPayoutsReady: boolean;
   counterCents: number | null;
+  /** Set when the buyer picked this seller's bid. Counter-offers are off then. */
+  bidId: string | null;
   shippingCents: number;
   paidAt: Date | null;
   shippedAt: Date | null;
@@ -88,6 +90,7 @@ const dealColumns = {
   receiptConfirmedAt: deal.receiptConfirmedAt,
   returnDeliveredAt: deal.returnDeliveredAt,
   counterCents: deal.counterCents,
+  bidId: deal.bidId,
   shippingCents: deal.shippingCents,
   paidAt: deal.paidAt,
   shippedAt: deal.shippedAt,
@@ -228,6 +231,7 @@ export async function lockDeal(tx: Tx, dealId: string, userId: string | null) {
     paidAt: d.paidAt,
     deliveredAt: d.deliveredAt,
     counterCents: d.counterCents,
+    fromBid: d.bidId !== null,
     receiptConfirmed: d.receiptConfirmedAt !== null,
   };
   const role: Role = d.buyerId === userId ? "buyer" : "seller";

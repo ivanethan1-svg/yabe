@@ -5,6 +5,11 @@ import { listing, user, type ListingStatus } from "@/db/schema";
 import type { ListingInput } from "./listing-input";
 import { recordPriceEvent } from "./price-data";
 import { CLOSE_REASONS, cleanReason } from "./price-data-rules";
+import { biddingEndsAt } from "./bid-rules";
+import { BIDDING_DAYS } from "./rules";
+
+// Spelled out in full so it never reads as a bare "id" inside the subqueries.
+const L = sql.raw(`"listing"."id"`);
 
 const withBuyer = {
   id: listing.id,
@@ -21,6 +26,10 @@ const withBuyer = {
   status: listing.status,
   screening: listing.screening,
   createdAt: listing.createdAt,
+  mode: listing.mode,
+  biddingEndsAt: listing.biddingEndsAt,
+  bidCount: sql<number>`(select count(*)::int from bid b where b.listing_id = ${L})`,
+  lowestBidCents: sql<number | null>`(select min(b.cents)::int from bid b where b.listing_id = ${L})`,
 };
 
 export type ListingView = {
@@ -38,6 +47,11 @@ export type ListingView = {
   status: ListingStatus;
   screening: "pending" | "clear" | "held";
   createdAt: Date;
+  /** "flat" or "bids". For bids, priceCents is the starting price. */
+  mode: string;
+  biddingEndsAt: Date | null;
+  bidCount: number;
+  lowestBidCents: number | null;
 };
 
 /**
@@ -53,7 +67,11 @@ const onBoard = or(
 /** `screening: "pending"` hides the post until the AI checker has looked (see src/lib/moderation.ts). */
 export async function createListing(
   buyerId: string,
-  input: Omit<ListingInput, "brand"> & { brand?: string | null },
+  input: Omit<ListingInput, "brand" | "mode" | "biddingDays"> & {
+    brand?: string | null;
+    mode?: ListingInput["mode"];
+    biddingDays?: ListingInput["biddingDays"];
+  },
   screening: "pending" | "clear" = "clear") {
   return db.transaction(async (tx) => {
     const [row] = await tx
@@ -68,10 +86,18 @@ export async function createListing(
         size: input.size,
         details: input.details,
         shipToZip: input.shipToZip,
+        mode: input.mode ?? "flat",
+        // Counted from posting. A post the AI is still checking loses at most 2 minutes of it.
+        biddingEndsAt: input.mode === "bids" ? biddingEndsAt(new Date(), input.biddingDays ?? BIDDING_DAYS[0]) : null,
         screening,
       })
       .returning({ id: listing.id });
-    await recordPriceEvent(tx, { listingId: row.id, actorId: buyerId, kind: "posted", cents: input.price * 100 });
+    await recordPriceEvent(tx, {
+      listingId: row.id,
+      actorId: buyerId,
+      kind: "posted",
+      cents: input.price * 100,
+    });
     return row.id;
   });
 }
@@ -82,7 +108,12 @@ export async function listBoard(opts: {
   excludeBuyerId?: string;
   limit?: number;
 }): Promise<ListingView[]> {
-  const conditions = [inArray(listing.status, ["open", "talking"]), onBoard];
+  const conditions = [
+    inArray(listing.status, ["open", "talking"]),
+    onBoard,
+    // Posts that took bids leave the board when bidding ends (the buyer is picking).
+    or(eq(listing.mode, "flat"), eq(listing.status, "talking"), sql`${listing.biddingEndsAt} > now()`),
+  ];
   if (opts.category) conditions.push(eq(listing.category, opts.category));
   if (opts.excludeBuyerId) conditions.push(ne(listing.buyerId, opts.excludeBuyerId));
   return db

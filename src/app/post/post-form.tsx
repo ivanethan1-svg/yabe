@@ -1,8 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { postListing, type FormState } from "@/app/actions";
-import { BANNED_ITEMS, CATEGORIES, CONDITIONS } from "@/lib/rules";
+import { BANNED_ITEMS, BIDDING_DAYS, CATEGORIES, CONDITIONS, PICK_WITHIN_HOURS } from "@/lib/rules";
 
 export function PostForm() {
   const [state, action, pending] = useActionState<FormState, FormData>(postListing, {});
@@ -12,10 +12,23 @@ export function PostForm() {
     fe[k] ? <span className="err" id={`${k}-err`}>{fe[k]}</span> : null;
   const inv = (k: keyof typeof fe) =>
     fe[k] ? { "aria-invalid": true, "aria-describedby": `${k}-err` } : {};
+  const [mode, setMode] = useState(v.mode === "bids" ? "bids" : "flat");
 
   return (
     <form className="f" action={action} noValidate>
       {state.error && <p className="alert" role="alert">{state.error}</p>}
+      <fieldset className="modes" style={{ border: 0, padding: 0, margin: 0, display: "grid", gap: 6 }}>
+        <legend style={{ fontWeight: 600, marginBottom: 6 }}>How do you want to buy?</legend>
+        <label className="choice">
+          <input type="radio" name="mode" value="flat" checked={mode === "flat"} onChange={() => setMode("flat")} />
+          <span><b>Flat price.</b> The first seller to accept your price gets to talk with you.</span>
+        </label>
+        <label className="choice">
+          <input type="radio" name="mode" value="bids" checked={mode === "bids"} onChange={() => setMode("bids")} />
+          <span><b>Take bids.</b> Set the most you&apos;ll pay, and sellers bid lower to win you. You pick the bid you want.</span>
+        </label>
+        {err("mode")}
+      </fieldset>
       <label>
         Item
         <input name="title" required maxLength={80} placeholder="e.g. Nike Dunk Low Panda" defaultValue={v.title} {...inv("title")} />
@@ -30,7 +43,7 @@ export function PostForm() {
           {err("category")}
         </label>
         <label>
-          Your price
+          {mode === "bids" ? "Starting price (the most you'll pay)" : "Your price"}
           <div className="pin">
             <b>$</b>
             <input name="price" type="number" min={5} step={1} required inputMode="numeric" placeholder="95" defaultValue={v.price} {...inv("price")} />
@@ -38,6 +51,18 @@ export function PostForm() {
           {err("price")}
         </label>
       </div>
+      {mode === "bids" && (
+        <label>
+          Bidding runs for
+          <select name="biddingDays" defaultValue={v.biddingDays ?? String(BIDDING_DAYS[0])} {...inv("biddingDays")}>
+            {[...BIDDING_DAYS].sort((a, b) => a - b).map((d) => (
+              <option key={d} value={d}>{d} day{d === 1 ? "" : "s"}</option>
+            ))}
+          </select>
+          <small className="who">You can pick a bid any time, or within {PICK_WITHIN_HOURS} hours after bidding ends.</small>
+          {err("biddingDays")}
+        </label>
+      )}
       <div className="two">
         <label>
           Condition
@@ -73,7 +98,7 @@ export function PostForm() {
         Furniture is local pickup only for now. Over $500, sellers must send photos and delivery needs a signature.
         Not allowed on Yabe: {BANNED_ITEMS.join(", ")}.
       </p>
-      <button className="btn accent" disabled={pending}>{pending ? "Posting…" : "Post to the wanted board"}</button>
+      <button className="btn accent" disabled={pending}>{pending ? "Posting…" : mode === "bids" ? "Post and start bidding" : "Post to the wanted board"}</button>
     </form>
   );
 }

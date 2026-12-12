@@ -65,6 +65,9 @@ export async function priceRows(since: Date): Promise<PriceRow[]> {
       paidAt: sql<string | null>`(select d.paid_at from deal d where d.listing_id = ${L} and d.paid_at is not null order by d.paid_at desc limit 1)`,
       outcome: sql<string | null>`(select d.stage::text from deal d where d.listing_id = ${L} order by d.created_at desc limit 1)`,
       closeReason: sql<string | null>`(select e.reason from price_event e where e.listing_id = ${L} and e.kind in ('listing_closed', 'listing_removed') order by e.created_at desc limit 1)`,
+      mode: listing.mode,
+      bidders: sql<number>`(select count(*)::int from bid b where b.listing_id = ${L})`,
+      lowestBidCents: sql<number | null>`(select min(b.cents) from bid b where b.listing_id = ${L})`,
       lastBackOutReason: sql<string | null>`(select e.reason from price_event e where e.listing_id = ${L} and e.kind in ('backed_out', 'unpaid_timeout') order by e.created_at desc limit 1)`,
     })
     .from(listing)
