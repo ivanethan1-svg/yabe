@@ -14,7 +14,6 @@ export default async function StaffSearchPage({ searchParams }: PageProps<"/admi
   const none = r.members.length + r.deals.length + r.listings.length === 0;
   return (
     <>
-      <Link href="/admin" className="who">← Staff home</Link>
       <form action="/admin/search" className="f" style={{ display: "flex", gap: 8, margin: "8px 0 24px" }}>
         <input name="q" defaultValue={term} placeholder="Member name or email, deal or listing id, or item title" aria-label="Search" style={{ flex: 1 }} />
         <button className="btn">Search</button>

@@ -1007,7 +1007,7 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
         "Yabe refunded the buyer",
         `Yabe reviewed ${buyer}'s problem report and refunded them, so this sale won't be paid out.${faultFeeLine(fee)}\n\n${explanation}`,
       );
-      record = { sellerAtFault: decision.sellerAtFault };
+      record = { sellerAtFault: decision.sellerAtFault, fault: decision.sellerAtFault ? "seller" : "none" };
     } else if (decision.kind === "partial") {
       const cents = decision.refundCents;
       if (!Number.isInteger(cents) || cents < 1_00 || cents >= d.priceCents) {
@@ -1038,7 +1038,7 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
       record = { refundCents: cents };
     } else {
       await startReturn(tx, d, decision.returnPaidBy, explanation);
-      record = { returnPaidBy: decision.returnPaidBy };
+      record = { returnPaidBy: decision.returnPaidBy, fault: decision.returnPaidBy };
     }
 
     if (open) {
@@ -1235,7 +1235,7 @@ export async function staffCancelDeal(dealId: string, staffId: string, explanati
     await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
     await tx
       .update(dispute)
-      .set({ status: "resolved", decision: "buyer", outcome: explanation, resolvedById: staffId, resolvedAt: now, sellerAtFault: fault === "seller" })
+      .set({ status: "resolved", decision: "buyer", outcome: explanation, resolvedById: staffId, resolvedAt: now, sellerAtFault: fault === "seller", fault })
       .where(and(eq(dispute.dealId, d.id), eq(dispute.status, "open")));
     const what = !paid
       ? "Nothing was charged."
@@ -1270,6 +1270,9 @@ async function dealForCharge(chargeId: string, paymentIntentId: string | null) {
   return p ?? null;
 }
 
+/** When the bank opened a chargeback, by Stripe's clock (now, if Stripe didn't say). */
+const openedAt = (dispute: Stripe.Dispute) => (dispute.created ? new Date(dispute.created * 1000) : new Date());
+
 /** Webhook: charge.dispute.created. Holds any payout, drafts the evidence in Stripe, and tells staff. */
 export async function onChargebackOpened(dispute: Stripe.Dispute) {
   const pi = typeof dispute.payment_intent === "string" ? dispute.payment_intent : (dispute.payment_intent?.id ?? null);
@@ -1289,7 +1292,14 @@ export async function onChargebackOpened(dispute: Stripe.Dispute) {
   await db.transaction(async (tx) => {
     await tx
       .update(deal)
-      .set({ chargeback: "open", chargebackDisputeId: dispute.id, chargebackOutcome: null, updatedAt: new Date() })
+      .set({
+        chargeback: "open",
+        chargebackDisputeId: dispute.id,
+        chargebackOutcome: null,
+        chargebackOpenedAt: openedAt(dispute),
+        chargebackClosedAt: null,
+        updatedAt: new Date(),
+      })
       .where(eq(deal.id, p.dealId));
     await emailAdmins(
       tx,
@@ -1316,7 +1326,14 @@ export async function onChargebackClosed(dispute: Stripe.Dispute) {
   await db.transaction(async (tx) => {
     await tx
       .update(deal)
-      .set({ chargeback: won ? "won" : "lost", chargebackDisputeId: dispute.id, updatedAt: new Date() })
+      .set({
+        chargeback: won ? "won" : "lost",
+        chargebackDisputeId: dispute.id,
+        // Set when it opened; filled in here too in case the "opened" message never arrived.
+        chargebackOpenedAt: sql`coalesce(${deal.chargebackOpenedAt}, ${openedAt(dispute).toISOString()}::timestamp)`,
+        chargebackClosedAt: new Date(),
+        updatedAt: new Date(),
+      })
       .where(eq(deal.id, p.dealId));
     await emailAdmins(
       tx,

@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { aiBudgetAction, aiModeAction } from "@/app/actions";
 import { requireAdmin } from "@/lib/admin";
 import { aiStatus, listCases } from "@/lib/moderation";
@@ -15,7 +14,6 @@ export default async function ReportsPage() {
   const [{ waiting, aiClosed, decided }, ai] = await Promise.all([listCases(), aiStatus()]);
   return (
     <>
-      <Link href="/admin" className="who">← Staff home</Link>
       <div className="head" style={{ marginTop: 8 }}>
         <div>
           <h1>Reports</h1>

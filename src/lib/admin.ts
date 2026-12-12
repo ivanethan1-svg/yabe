@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
-import { deal, dispute, listing, message, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
+import { deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
@@ -308,4 +308,10 @@ export async function removeListing(listingId: string, reason: string) {
       link: { href: "/terms", label: "Read Yabe's rules" },
     });
   });
+}
+
+/** Money issues the daily Stripe check raised that nobody has marked handled yet. */
+export async function openMoneyIssues() {
+  const [r] = await db.select({ n: count() }).from(moneyIssue).where(isNull(moneyIssue.resolvedAt));
+  return r.n;
 }
