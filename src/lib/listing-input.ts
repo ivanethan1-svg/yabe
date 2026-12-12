@@ -22,6 +22,7 @@ export const listingInput = z.object({
       .max(MAX_PRICE_CENTS / 100, `The price can be at most ${formatMoney(MAX_PRICE_CENTS)}.`),
   ),
   condition: z.enum(CONDITIONS, { error: "Pick a condition." }),
+  brand: trimmed(40).optional().transform((v) => v || null),
   size: trimmed(20).optional().transform((v) => v || null),
   details: trimmed(500).optional().transform((v) => v || null),
   shipToZip: z
@@ -38,7 +39,7 @@ export function parseListingForm(form: FormData):
   | { ok: true; data: ListingInput }
   | { ok: false; errors: FieldErrors } {
   const raw = Object.fromEntries(
-    ["title", "category", "price", "condition", "size", "details", "shipToZip"].map(
+    ["title", "category", "price", "condition", "brand", "size", "details", "shipToZip"].map(
       (k) => [k, form.get(k) ?? undefined],
     ),
   );

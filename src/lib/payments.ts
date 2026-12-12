@@ -77,6 +77,7 @@ import {
   TAX_CODE_ITEM,
   TAX_CODE_SHIPPING,
 } from "./rules";
+import { recordPriceEvent } from "./price-data";
 import { PARCELS } from "./shipping-quote";
 import { buyLabel, LabelError, labelUrl, shippoConfigured, trackingStatus } from "./shippo";
 import { stripeIsLive } from "./mode";
@@ -1725,6 +1726,7 @@ export async function cancelUnpaidDeals(now = new Date()) {
     const { d } = await lockDeal(tx, id, null);
     if (!autoCancelUnpaidDue(d, now)) return false;
     await tx.update(deal).set({ stage: "cancelled", cancelledAt: now, updatedAt: now }).where(eq(deal.id, d.id));
+    await recordPriceEvent(tx, { listingId: d.listingId, dealId: d.id, kind: "unpaid_timeout", cents: d.priceCents, reason: "not_paid" });
     await tx
       .update(listing)
       .set({ status: "open", updatedAt: now })

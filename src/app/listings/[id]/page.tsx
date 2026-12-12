@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { removeListingAction, takeDownListing } from "@/app/actions";
+import { ChoiceSelect } from "@/components/action-button";
+import { CLOSE_REASONS } from "@/lib/price-data-rules";
+import { recordListingView } from "@/lib/price-data";
 import { StaffForm } from "@/app/admin/staff-form";
 import { isAdmin } from "@/lib/admin";
 import { AcceptForm } from "@/components/accept-form";
@@ -30,6 +33,8 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
   const visible = listingVisible(l);
   // A post the AI checker is looking at, or held for staff, is only shown to its buyer and to staff.
   if (!visible && !mine && !isAdmin(me)) notFound();
+  // Price data: which members (not the buyer, not staff) open a post, and how often.
+  if (me && !mine && !isAdmin(me)) await recordListingView(l.id, me.id);
   const savedZip = me
     ? ((await db.select({ a: user.shipFrom }).from(user).where(eq(user.id, me.id)))[0]?.a?.zip ?? "")
     : "";
@@ -66,8 +71,9 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
             <Link className="btn wide" href={`/deals/${myDeal.id}`}>Open the chat</Link>
           ) : mine ? (
             l.status === "open" ? (
-              <form action={takeDownListing}>
+              <form action={takeDownListing} style={{ display: "grid", gap: 6 }}>
                 <input type="hidden" name="id" value={l.id} />
+                <ChoiceSelect name="reason" prompt="Why are you taking it down?" options={CLOSE_REASONS} />
                 <button className="btn ghost wide">Take down this listing</button>
               </form>
             ) : null

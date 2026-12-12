@@ -14,6 +14,7 @@ export function ListingMeta({ l }: { l: ListingView }) {
   return (
     <div className="meta">
       <span>{l.category}</span>
+      {l.brand && <span>{l.brand}</span>}
       <span>{l.condition}</span>
       {l.size && <span>{l.size}</span>}
       {isPickupOnly(l.category) && <span>Local pickup</span>}

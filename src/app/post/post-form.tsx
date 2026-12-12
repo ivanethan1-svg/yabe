@@ -52,11 +52,18 @@ export function PostForm() {
           {err("size")}
         </label>
       </div>
-      <label>
-        Ship to ZIP code
-        <input name="shipToZip" inputMode="numeric" maxLength={5} placeholder="60614" autoComplete="postal-code" defaultValue={v.shipToZip} {...inv("shipToZip")} />
-        {err("shipToZip")}
-      </label>
+      <div className="two">
+        <label>
+          Brand (optional)
+          <input name="brand" maxLength={40} placeholder="Nike, Pokémon, Apple" defaultValue={v.brand} {...inv("brand")} />
+          {err("brand")}
+        </label>
+        <label>
+          Ship to ZIP code
+          <input name="shipToZip" inputMode="numeric" maxLength={5} placeholder="60614" autoComplete="postal-code" defaultValue={v.shipToZip} {...inv("shipToZip")} />
+          {err("shipToZip")}
+        </label>
+      </div>
       <label>
         Details for sellers
         <textarea name="details" rows={3} maxLength={500} placeholder="Colorway, flaws you can live with, must-haves" defaultValue={v.details} {...inv("details")} />

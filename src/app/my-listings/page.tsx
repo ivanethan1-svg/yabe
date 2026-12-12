@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { takeDownListing } from "@/app/actions";
+import { ChoiceSelect } from "@/components/action-button";
+import { CLOSE_REASONS } from "@/lib/price-data-rules";
 import { ListingCard } from "@/components/listing-card";
 import { listByBuyer } from "@/lib/listings";
 import { requireUser } from "@/lib/session";
@@ -33,8 +35,9 @@ export default async function MyListingsPage() {
                 <Link className="btn wide" href={`/listings/${l.id}`}>Open the chat</Link>
               )}
               {l.status === "open" && (
-                <form action={takeDownListing} style={{ width: "100%" }}>
+                <form action={takeDownListing} style={{ width: "100%", display: "grid", gap: 6 }}>
                   <input type="hidden" name="id" value={l.id} />
+                  <ChoiceSelect name="reason" prompt="Why take it down?" options={CLOSE_REASONS} />
                   <button className="btn ghost wide">Take down</button>
                 </form>
               )}
