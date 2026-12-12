@@ -41,6 +41,7 @@ import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
 import { BUYER_PROTECTION_LABEL, buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, RETURN_INSPECTION_DAYS, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
+import { BUYER_BACK_OUT_REASONS, SELLER_BACK_OUT_REASONS } from "@/lib/price-data-rules";
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
@@ -180,6 +181,11 @@ type Extras = {
 
 function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: Extras }) {
   const fields = { dealId: d.id };
+  const backOutChoice = {
+    name: "reason",
+    prompt: "Why are you backing out?",
+    options: d.role === "buyer" ? BUYER_BACK_OUT_REASONS : SELLER_BACK_OUT_REASONS,
+  };
   const f = facts(d);
   const pickup = isPickupOnly(d.category);
   const total = buyerTotal(d.priceCents, d.shippingCents);
@@ -246,6 +252,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           <ActionButton
             action={backOutAction}
             fields={fields}
+            choice={backOutChoice}
             label="Back out"
             className="btn ghost wide"
             confirmText="Back out of this deal? The listing goes back on the wanted board."
@@ -260,6 +267,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
         <ActionButton
           action={backOutAction}
           fields={fields}
+          choice={backOutChoice}
           label="Back out"
           className="btn ghost wide"
           confirmText="Back out of this deal? Nothing has been charged, and the listing goes back on the wanted board."

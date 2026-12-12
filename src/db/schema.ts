@@ -6,6 +6,7 @@ import {
   numeric,
   pgEnum,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -138,6 +139,8 @@ export const listing = pgTable(
     priceCents: integer("price_cents").notNull(),
     condition: text("condition").notNull(),
     size: text("size"),
+    /** Optional brand, so the same item can be grouped in price data. */
+    brand: text("brand"),
     details: text("details"),
     /** Where the item goes. Used for shipping quotes, and for furniture pickup. */
     shipToZip: text("ship_to_zip").notNull(),
@@ -712,3 +715,51 @@ export type DealStage = (typeof dealStage.enumValues)[number];
 export type Message = typeof message.$inferSelect;
 export type Listing = typeof listing.$inferSelect;
 export type ListingStatus = (typeof listingStatus.enumValues)[number];
+
+// ---------------------------------------------------------------------------
+// Price data: Yabe's own record of what buyers ask and what items really sell
+// for, so staff can spot lowball posts and, later, suggest fair prices.
+// Rows are only ever added.
+// ---------------------------------------------------------------------------
+
+/**
+ * One step in a listing's price story. kind is one of PRICE_EVENT_KINDS in
+ * src/lib/price-data-rules.ts: posted, accepted, countered, counter_accepted,
+ * counter_declined, backed_out, unpaid_timeout, listing_closed, listing_removed.
+ */
+export const priceEvent = pgTable(
+  "price_event",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listing.id, { onDelete: "cascade" }),
+    dealId: uuid("deal_id").references(() => deal.id, { onDelete: "cascade" }),
+    /** Who did it. Null when Yabe did it on its own (e.g. a payment deadline passed). */
+    actorId: text("actor_id").references(() => user.id, { onDelete: "set null" }),
+    kind: text("kind").notNull(),
+    /** The price in play: the posted price, the counter, or the deal price when it ended. */
+    cents: integer("cents"),
+    /** Why a post was closed or a deal ended (a key of the reason lists). */
+    reason: text("reason"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("price_event_listing_idx").on(t.listingId, t.createdAt), index("price_event_kind_idx").on(t.kind, t.createdAt)],
+);
+
+/** Signed-in members (not the buyer) who opened a wanted post: one row per person per post. */
+export const listingView = pgTable(
+  "listing_view",
+  {
+    listingId: uuid("listing_id")
+      .notNull()
+      .references(() => listing.id, { onDelete: "cascade" }),
+    viewerId: text("viewer_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    views: integer("views").notNull().default(1),
+    firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.listingId, t.viewerId] })],
+);

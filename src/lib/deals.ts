@@ -22,6 +22,8 @@ import { isPickupOnly, PAY_WITHIN_HOURS } from "./rules";
 import { isLocal, requoteForPrice } from "./shipping-quote";
 import { shippingQuote } from "./shipping-live";
 import { getStripe } from "./stripe";
+import { recordPriceEvent } from "./price-data";
+import { BUYER_BACK_OUT_REASONS, cleanReason, SELLER_BACK_OUT_REASONS } from "./price-data-rules";
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -271,6 +273,7 @@ export async function acceptListing(listingId: string, sellerId: string, shipFro
       .insert(deal)
       .values({ listingId: l.id, buyerId: l.buyerId, sellerId, priceCents: l.priceCents, shipFromZip, shippingCents })
       .returning({ id: deal.id });
+    await recordPriceEvent(tx, { listingId: l.id, dealId: d.id, actorId: sellerId, kind: "accepted", cents: l.priceCents });
     const [seller, buyer] = await Promise.all([nameOf(tx, sellerId), nameOf(tx, l.buyerId)]);
     await note(
       tx,
@@ -374,6 +377,7 @@ export async function counterOffer(dealId: string, sellerId: string, cents: numb
       .update(deal)
       .set({ counterCents: cents, buyerConfirmedAt: null, sellerConfirmedAt: null, updatedAt: new Date() })
       .where(eq(deal.id, d.id));
+    await recordPriceEvent(tx, { listingId: d.listingId, dealId: d.id, actorId: sellerId, kind: "countered", cents });
     await note(
       tx,
       d.id,
@@ -401,6 +405,13 @@ export async function answerCounter(dealId: string, buyerId: string, accept: boo
       ? { priceCents: counter, shippingCents, counterCents: null, buyerConfirmedAt: null, sellerConfirmedAt: null }
       : { counterCents: null };
     await tx.update(deal).set({ ...patch, updatedAt: new Date() }).where(eq(deal.id, d.id));
+    await recordPriceEvent(tx, {
+      listingId: d.listingId,
+      dealId: d.id,
+      actorId: buyerId,
+      kind: accept ? "counter_accepted" : "counter_declined",
+      cents: counter,
+    });
     const name = await nameOf(tx, buyerId);
     await note(
       tx,
@@ -453,17 +464,28 @@ export async function expireOpenCheckouts(dealId: string) {
   }
 }
 
-/** Either side backs out before the buyer pays. The listing goes back on the board. */
-export async function backOut(dealId: string, userId: string) {
-  await cancelBeforePayment(dealId, userId);
+/**
+ * Either side backs out before the buyer pays. The listing goes back on the board.
+ * `reason` is a key of BUYER_BACK_OUT_REASONS or SELLER_BACK_OUT_REASONS; anything else is saved as no reason.
+ */
+export async function backOut(dealId: string, userId: string, reason?: string | null) {
+  await cancelBeforePayment(dealId, userId, reason);
   await expireOpenCheckouts(dealId);
 }
 
-async function cancelBeforePayment(dealId: string, userId: string) {
+async function cancelBeforePayment(dealId: string, userId: string, reason?: string | null) {
   await db.transaction(async (tx) => {
-    const { d, facts } = await lockDeal(tx, dealId, userId);
+    const { d, facts, role } = await lockDeal(tx, dealId, userId);
     check(canBackOut(facts));
     const now = new Date();
+    await recordPriceEvent(tx, {
+      listingId: d.listingId,
+      dealId: d.id,
+      actorId: userId,
+      kind: "backed_out",
+      cents: d.priceCents,
+      reason: cleanReason(role === "buyer" ? BUYER_BACK_OUT_REASONS : SELLER_BACK_OUT_REASONS, reason),
+    });
     await tx
       .update(deal)
       .set({ stage: "cancelled", cancelledById: userId, cancelledAt: now, updatedAt: now })

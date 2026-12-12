@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
+import { recordPriceEvent } from "./price-data";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
 
 // Yabe staff are the accounts whose email is listed in ADMIN_EMAILS (comma
@@ -273,10 +274,14 @@ export async function suspendMember(staffId: string, memberId: string) {
     const now = new Date();
     await tx.update(user).set({ suspendedAt: now, updatedAt: now }).where(eq(user.id, memberId));
     await tx.delete(session).where(eq(session.userId, memberId));
-    await tx
+    const closed = await tx
       .update(listing)
       .set({ status: "closed", updatedAt: now })
-      .where(and(eq(listing.buyerId, memberId), eq(listing.status, "open")));
+      .where(and(eq(listing.buyerId, memberId), eq(listing.status, "open")))
+      .returning({ id: listing.id, priceCents: listing.priceCents });
+    for (const l of closed) {
+      await recordPriceEvent(tx, { listingId: l.id, kind: "listing_removed", cents: l.priceCents, reason: "member_suspended" });
+    }
   });
 }
 
@@ -300,6 +305,7 @@ export async function removeListing(listingId: string, reason: string) {
     if (l.status === "talking") throw new DealError("A seller is in a deal on this listing. End the deal first, which also takes the listing down.");
     if (l.status !== "open") throw new DealError("This listing is already off the board.");
     await tx.update(listing).set({ status: "closed", updatedAt: new Date() }).where(eq(listing.id, l.id));
+    await recordPriceEvent(tx, { listingId: l.id, kind: "listing_removed", cents: l.priceCents, reason: "staff_removed" });
     const [buyer] = await tx.select({ email: user.email, name: user.name }).from(user).where(eq(user.id, l.buyerId));
     await queueEmail(tx, {
       to: buyer.email,

@@ -30,6 +30,11 @@ export default function PrivacyPage() {
           payouts are ready.
         </li>
         <li>
+          <b>Activity on Yabe:</b> which wanted posts you open while signed in, offers and counter-offers, and the reason
+          you pick when you take a post down or back out of a deal. We use this to understand fair prices on Yabe and spot
+          unrealistic posts. Staff see it only as totals and per-post records, never sold or shared.
+        </li>
+        <li>
           <b>Technical details:</b> your IP address and browser type when you sign in, and a sign-in cookie. We use these
           to keep you signed in and to stop abuse such as password guessing.
         </li>
@@ -42,6 +47,7 @@ export default function PrivacyPage() {
         <li>To buy shipping labels and track deliveries.</li>
         <li>To email you about your account and deals (for example, confirming your email, a new offer, a payment, a shipment or a payout).</li>
         <li>To review reported problems: Yabe staff may read a deal&apos;s chat and photos to settle a dispute or answer a card chargeback.</li>
+        <li>To understand what items sell for on Yabe, so we can spot unrealistic prices and, later, suggest fair ones.</li>
         <li>To keep Yabe safe, prevent fraud, enforce our terms, and meet legal and tax duties.</li>
       </ul>
 

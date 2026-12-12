@@ -200,7 +200,7 @@ export async function postListing(_prev: FormState, form: FormData): Promise<For
 
 export async function takeDownListing(form: FormData) {
   const me = await requireUser("/my-listings");
-  await closeListing(String(form.get("id")), me.id);
+  await closeListing(String(form.get("id")), me.id, String(form.get("reason") ?? ""));
   revalidatePath("/");
   revalidatePath("/my-listings");
 }
@@ -273,7 +273,8 @@ export async function undoConfirmAction(_prev: FormState, form: FormData) {
 }
 
 export async function backOutAction(_prev: FormState, form: FormData) {
-  return dealStep(form, backOut);
+  const reason = String(form.get("reason") ?? "");
+  return dealStep(form, (dealId, userId) => backOut(dealId, userId, reason));
 }
 
 // ---------------------------------------------------------------------------

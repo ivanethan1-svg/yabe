@@ -217,12 +217,13 @@ export async function aiScreeningOn() {
 const fence = (s: string | null | undefined) => (s ?? "").replace(/</g, "‹").replace(/>/g, "›");
 const daysSince = (d: Date) => Math.max(0, Math.floor((Date.now() - d.getTime()) / DAY_MS));
 
-function listingText(l: { title: string; category: string; priceCents: number; condition: string; size: string | null; details: string | null }) {
+function listingText(l: { title: string; category: string; priceCents: number; condition: string; brand?: string | null; size: string | null; details: string | null }) {
   return [
     `Title: ${fence(l.title)}`,
     `Category: ${l.category}`,
     `Price the buyer offers: ${formatMoney(l.priceCents)}`,
     `Condition wanted: ${l.condition}`,
+    l.brand ? `Brand: ${fence(l.brand)}` : null,
     l.size ? `Size: ${fence(l.size)}` : null,
     `Details: ${fence(l.details) || "(none)"}`,
   ]

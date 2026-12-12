@@ -8,6 +8,7 @@ const TABS = [
   { href: "/admin/reports", label: "Reports" },
   { href: "/admin/returns", label: "Returns & chargebacks" },
   { href: "/admin/money", label: "Money" },
+  { href: "/admin/prices", label: "Price data" },
 ];
 
 /** The tab bar on every staff page. Deal and member pages light up Overview, where they're listed. */
