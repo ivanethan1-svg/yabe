@@ -121,9 +121,9 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                     : paid.transferId
                       ? "Paid to seller"
                       : d.chargeback === "lost"
-                        ? "Returned to the buyer by their bank"
+                        ? "Bank refunded buyer"
                         : paid.refundedCents > 0
-                          ? `Partly refunded (${formatMoney(paid.refundedCents)})`
+                          ? "Partly refunded"
                           : "Held by Yabe"}
                 </span>
               </div>
