@@ -40,14 +40,14 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
           </p>
         </div>
       </div>
-      <p>
+      <div className="filters">
         {PERIODS.map((p) => (
           <Link key={p} className="chip" aria-current={p === days} href={`/admin/prices?days=${p}`}>
             Last {p} days
           </Link>
-        ))}{" "}
-        <a className="btn ghost" href={`/admin/prices/csv?days=${days}`}>Download spreadsheet (CSV)</a>
-      </p>
+        ))}
+        <a className="btn ghost end" href={`/admin/prices/csv?days=${days}`}>Download spreadsheet (CSV)</a>
+      </div>
 
       <div className="tiles">
         <div className="tile">
@@ -116,9 +116,9 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
           </table>
         </div>
         <p className="fine">
-          Counted by when the post went up. &quot;Sale vs. ask&quot; is the median of sale price ÷ asked price: over 100%
-          means sellers countered up and buyers paid it. &quot;Sellers who looked&quot; counts signed-in members other thanquot;Looked&quot;Sellers who looked&quot; counts signed-in members other thanquot; counts signed-in members other than
-          the buyer, once each. the buyer, once each.quot;Waitthe buyer, once each.quot; is the median time until the first seller accepted.
+          Counted by when the post went up. &quot;Wait&quot; is the median time until the first seller accepted.
+          &quot;Looked, per post&quot; counts signed-in members other than the buyer, once each. &quot;Sale vs. ask&quot; is
+          the median of sale price ÷ asked price: over 100% means sellers countered up and buyers paid it.
         </p>
       </section>
 
