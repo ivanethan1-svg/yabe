@@ -10,6 +10,7 @@
 //   to pick one of the other bids. If nobody is picked in time, the post closes.
 
 import { formatMoney } from "./money";
+import { listingVisible } from "./moderation-rules";
 import {
   ANTI_SNIPE_MINUTES,
   BIDDING_DAYS,
@@ -74,7 +75,7 @@ export function maxNextBidCents(startCents: number, lowestCents: number | null) 
  * `openDeals`: their deals not shipped yet (the same cap as accepting a flat price).
  */
 export function canBid(
-  l: { buyerId: string; mode: string; status: string; priceCents: number; biddingEndsAt: Date | null },
+  l: { buyerId: string; mode: string; status: string; priceCents: number; biddingEndsAt: Date | null; screening?: string; createdAt?: Date },
   sellerId: string,
   cents: number,
   facts: { lowestCents: number | null; myBidCents: number | null; liveBids: number; openDeals: number; maxOpenDeals: number },
@@ -82,6 +83,9 @@ export function canBid(
 ): Verdict {
   if (l.mode !== "bids") return no("This post has a set price. Accept it instead of bidding.");
   if (l.buyerId === sellerId) return no("You can't bid on your own post.");
+  if (l.screening && l.createdAt && !listingVisible({ screening: l.screening, createdAt: l.createdAt })) {
+    return no("This post is being reviewed by Yabe staff.");
+  }
   if (bidPhase(l, null, now) !== "bidding") return no("Bidding on this post has ended.");
   if (!Number.isInteger(cents) || cents % 100 !== 0) return no("Bid a whole-dollar price.");
   if (cents < MIN_PRICE_CENTS) return no(`Bids start at ${formatMoney(MIN_PRICE_CENTS)}.`);

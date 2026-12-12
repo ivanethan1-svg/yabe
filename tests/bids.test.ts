@@ -54,6 +54,8 @@ describe("bid rules", () => {
     expect(canBid({ ...l, biddingEndsAt: new Date(Date.now() - 1000) }, "jordan", 200_00, facts).ok).toBe(false);
     expect(canBid(l, "jordan", 200_00, { ...facts, lowestCents: 250_00, myBidCents: 250_00 })).toMatchObject({ reason: /already have the lowest/ });
     expect(canBid({ ...l, mode: "flat" }, "jordan", 200_00, facts).ok).toBe(false);
+    // A post held for staff review can't take bids.
+    expect(canBid({ ...l, screening: "held", createdAt: new Date() }, "jordan", 200_00, facts)).toMatchObject({ reason: /reviewed/ });
   });
 
   it("caps live bids and open deals", () => {
@@ -193,6 +195,17 @@ describe("bidding", () => {
     await db.update(user).set({ suspendedAt: new Date() }).where(eq(user.id, "jordan"));
     expect(await bidsForListing(id)).toHaveLength(0);
     await expect(pickBid(id, b.id, "maya")).rejects.toThrow(/isn't active/);
+  });
+
+  it("a suspended seller's bid doesn't hold the price down, and suspending removes it", async () => {
+    const { suspendMember } = await import("@/lib/admin");
+    const id = await createListing("maya", bids);
+    await placeBid(id, "jordan", 5_00, "10001"); // a troll bid at the floor
+    await expect(placeBid(id, "sam", 100_00, "10001")).rejects.toThrow(/lowest price allowed/);
+    await suspendMember("lee", "jordan");
+    expect(await db.select().from(bid).where(eq(bid.listingId, id))).toHaveLength(0);
+    await placeBid(id, "sam", 100_00, "10001");
+    expect((await bidsForListing(id)).map((b) => b.cents)).toEqual([100_00]);
   });
 
   it("the daily job reminds the buyer once, then closes posts nobody picked", async () => {
