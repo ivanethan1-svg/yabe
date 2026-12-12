@@ -378,8 +378,9 @@ export async function onCheckoutCompleted(sessionId: string) {
       `${buyer} paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until delivery. ` +
         `The seller has ${SHIP_WITHIN_BUSINESS_DAYS} business days to ship or hand it over.`,
     );
-    const by = shipDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
+    const by = shipDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/Chicago" });
     const pickup = isPickupOnly(facts.category);
+    const newSeller = isNewSeller(await sellerPaidSales(tx, d.sellerId));
     await emailDealParty(
       tx,
       d.id,
@@ -389,7 +390,10 @@ export async function onCheckoutCompleted(sessionId: string) {
         (pickup
           ? `Meet up and hand the item over by ${by}.`
           : `Ship by ${by}. Open the deal to get your prepaid label.`) +
-        `\n\nYou're paid ${formatMoney(sellerPayout(d.priceCents))} when ${buyer} confirms it's as described, or ${DISPUTE_WINDOW_DAYS} days after delivery.`,
+        `\n\nYou're paid ${formatMoney(sellerPayout(d.priceCents))} ` +
+        (newSeller
+          ? `${NEW_SELLER_PAYOUT_DAYS} days after ${pickup ? "the pickup" : "delivery"} if no problem is reported. Your first ${NEW_SELLER_SALES} sales on Yabe have this longer wait.`
+          : `when ${buyer} confirms it's as described, or ${DISPUTE_WINDOW_DAYS} days after ${pickup ? "the pickup" : "delivery"}.`),
     );
     await emailDealParty(
       tx,
@@ -397,7 +401,7 @@ export async function onCheckoutCompleted(sessionId: string) {
       "buyer",
       "Payment received",
       `You paid ${formatMoney(charged)}${taxCents ? ` (including ${formatMoney(taxCents)} sales tax)` : ""}. Yabe holds the money until you have the item. The seller has until ${by} to ${pickup ? "hand it over" : "ship"}. ` +
-        `If they haven't by ${autoRefundDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" })}, Yabe refunds you automatically.`,
+        `If they haven't by ${autoRefundDeadline(now).toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "America/Chicago" })}, Yabe refunds you automatically.`,
     );
   });
 }
@@ -671,7 +675,7 @@ export async function markHandedOver(dealId: string, sellerId: string) {
     const now = new Date();
     await tx.update(deal).set({ stage: "shipped", shippedAt: now, updatedAt: now }).where(eq(deal.id, d.id));
     const seller = await nameOf(tx, sellerId);
-    const by = pickupAutoConfirmAt(now).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const by = pickupAutoConfirmAt(now).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
     await note(
       tx,
       d.id,
@@ -733,7 +737,7 @@ async function setDelivered(tx: Tx, dealId: string, why: string, now = new Date(
   await tx.update(deal).set({ stage: "delivered", deliveredAt: now, updatedAt: now }).where(eq(deal.id, dealId));
   const [{ sellerId }] = await tx.select({ sellerId: deal.sellerId }).from(deal).where(eq(deal.id, dealId));
   const sales = await sellerPaidSales(tx, sellerId);
-  const until = disputeDeadline(now).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const until = disputeDeadline(now).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" });
   await note(
     tx,
     dealId,
