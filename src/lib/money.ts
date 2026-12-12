@@ -12,7 +12,7 @@ import {
 // All money is handled in whole cents so there are no rounding surprises.
 
 export function formatMoney(cents: number) {
-  const dollars = cents / 100;
+  const dollars = cents / 100 || 0; // no "-$0"
   return dollars.toLocaleString("en-US", {
     style: "currency",
     currency: "USD",
