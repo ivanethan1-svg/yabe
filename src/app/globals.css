@@ -148,6 +148,9 @@ input[aria-invalid=true], select[aria-invalid=true], textarea[aria-invalid=true]
 .steps small { display: block; color: var(--mute); font-size: 13px; }
 .sum { display: grid; grid-template-columns: 1fr auto; gap: 4px 0; font-size: 15px; }
 .sum span:nth-child(even) { padding-left: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.people { display: grid; gap: 2px; font-size: 15px; }
+.people small { color: var(--mute); font-size: 12px; margin-top: 6px; }
+.people span { overflow-wrap: anywhere; }
 .sum .t { font-weight: 700; border-top: 1px dashed var(--line); padding-top: 6px; }
 .who2 { display: flex; gap: 8px; font-size: 14px; color: var(--mute); flex-wrap: wrap; }
 .who2 b { color: var(--ink); }

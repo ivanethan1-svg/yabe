@@ -91,9 +91,11 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
 
           <div className="panel">
             <b>People</b>
-            <div className="sum">
-              <span>Buyer</span><span><Link href={`/admin/members/${d.buyerId}`}>{c.buyerName}</Link> · {c.buyerEmail}</span>
-              <span>Seller</span><span><Link href={`/admin/members/${d.sellerId}`}>{c.sellerName}</Link> · {c.sellerEmail}</span>
+            <div className="people">
+              <small>Buyer</small>
+              <span><Link href={`/admin/members/${d.buyerId}`}>{c.buyerName}</Link> · {c.buyerEmail}</span>
+              <small>Seller</small>
+              <span><Link href={`/admin/members/${d.sellerId}`}>{c.sellerName}</Link> · {c.sellerEmail}</span>
             </div>
           </div>
 
@@ -113,7 +115,17 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 {paid.sellerFeeCents != null && <><span>Yabe seller fee</span><span>{formatMoney(paid.sellerFeeCents)}</span></>}
                 {paid.stripeFeeCents != null && <><span>Stripe card fee</span><span>{formatMoney(paid.stripeFeeCents)}</span></>}
                 <span>Status</span>
-                <span>{paid.status === "refunded" ? "Refunded" : paid.transferId ? "Paid to seller" : "Held by Yabe"}</span>
+                <span>
+                  {paid.status === "refunded"
+                    ? "Refunded"
+                    : paid.transferId
+                      ? "Paid to seller"
+                      : d.chargeback === "lost"
+                        ? "Returned to the buyer by their bank"
+                        : paid.refundedCents > 0
+                          ? `Partly refunded (${formatMoney(paid.refundedCents)})`
+                          : "Held by Yabe"}
+                </span>
               </div>
             ) : (
               <p className="note">Not paid yet.</p>
@@ -155,7 +167,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                     Open it in Stripe
                   </a>
                   {d.chargeback === "open" &&
-                    ". Yabe filled in the evidence there from this deal (item, address, tracking, history and chat). Check it, add photos if they help, and press Submit before Stripe's deadline."}
+                    ". Yabe filled in the evidence there from this deal (item, address, tracking, history and chat). Check it and add photos if they help. Stripe sends it to the bank by itself on the due date, or press Submit sooner."}
                 </p>
               )}
               {d.chargebackOutcome === "recovered" && (
@@ -220,14 +232,29 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
               <p className="note">
                 {d.stage === "talking" || d.stage === "confirmed"
                   ? "Cancels it. Nothing has been charged."
-                  : "Refunds the buyer and the seller isn't paid."}{" "}
+                  : d.chargeback === "lost"
+                    ? "The seller isn't paid. The buyer's bank already gave them their money back in the chargeback, so Yabe refunds nothing."
+                    : "Refunds the buyer and the seller isn't paid."}{" "}
                 The listing comes down. Use this for lost packages, scams, or anything else that can&apos;t finish.
               </p>
               <StaffForm
                 action={staffCancelDealAction}
                 fields={{ dealId: d.id }}
                 choices={
-                  paid
+                  paid && d.chargeback === "lost"
+                    ? {
+                        name: "fault",
+                        legend: "Whose side did it fall through on?",
+                        options: [
+                          { value: "none", label: "Nobody's (carrier, scam): no refund, the bank already returned the buyer's money." },
+                          { value: "buyer", label: "The buyer's: no refund, the bank already returned the buyer's money." },
+                          {
+                            value: "seller",
+                            label: `The seller's: no refund, and ${c.sellerName} owes a cancellation fee of at least ${formatMoney(sellerFaultFee(d.priceCents))} (more if Yabe's labels and card fee cost more).`,
+                          },
+                        ],
+                      }
+                    : paid
                     ? {
                         name: "fault",
                         legend: "Whose side did it fall through on?",
