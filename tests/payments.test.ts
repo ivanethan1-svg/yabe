@@ -118,14 +118,23 @@ const fakeStripe = {
     list: record("transfers.list", (params) => ({
       data: transfersMade.filter((t) => t.transfer_group === (params as { transfer_group: string }).transfer_group),
     })),
+    retrieve: record("transfers.retrieve", (id) => {
+      const t = transfersMade.find((x) => x.id === id);
+      return { ...t, amount_reversed: reversedOn.get(id as string) ?? 0 };
+    }),
     createReversal: record("transfers.createReversal", (id, params) => {
-      if (reversalFails) throw new Error("No such destination account");
-      return { id: `trr_for_${id}`, amount: (params as { amount: number }).amount, transfer: id };
+      if (reversalFails) throw new Error("Insufficient funds in the connected account's balance");
+      const amount = (params as { amount: number }).amount;
+      reversedOn.set(id as string, (reversedOn.get(id as string) ?? 0) + amount);
+      const n = ++reversalCount;
+      return { id: n === 1 ? `trr_for_${id}` : `trr_${n}_for_${id}`, amount, transfer: id };
     }),
   },
   disputes: { update: record("disputes.update", (id) => ({ id })) },
 };
 let reversalFails = false;
+const reversedOn = new Map<string, number>();
+let reversalCount = 0;
 // Webhooks send emails "after the response"; in tests, right away.
 vi.mock("next/server", async (orig) => ({ ...(await orig<object>()), after: (fn: () => unknown) => void fn() }));
 vi.mock("@/lib/stripe", () => ({ getStripe: () => fakeStripe, stripeConfigured: () => true }));
@@ -188,6 +197,9 @@ const called = (m: string) => calls.filter((c) => c.method === m);
 beforeEach(async () => {
   calls.length = 0;
   reversalFails = false;
+  reversedOn.clear();
+  reversalCount = 0;
+  shippoOn = false;
   chargedOn.clear();
   refundedOn.clear();
   transfersMade = [];
@@ -818,6 +830,12 @@ describe("settling problems: partial refunds and returns", () => {
 
       carrierStatus = "DELIVERED";
       await payments.onTrackingUpdate("9400100000000000000099");
+      // The seller gets 2 days to check what came back before the refund.
+      expect(await stage(dealId)).toBe("returning");
+      expect(called("refunds.create")).toHaveLength(0);
+      await payments.onTrackingUpdate("9400100000000000000099"); // a repeat message changes nothing
+      await expect(payments.acceptReturn(dealId, "maya")).rejects.toThrow(/Only the seller/);
+      await payments.acceptReturn(dealId, "jordan");
       expect(await stage(dealId)).toBe("refunded");
       // Buyer at fault: Yabe keeps the $14.75 shipping and $3 protection; the label comes off the $100 price.
       expect(called("refunds.create")[0].args[0]).toMatchObject({ amount: 100_00 - 7_50 });
@@ -1653,5 +1671,149 @@ describe("staff returns & chargebacks numbers", () => {
     expect(m.offenders.map((o) => [o.memberId, o.total]).sort()).toEqual([["jordan", 2], ["maya", 2]]);
     expect(m.lists.moneyBack.map((x) => x.id)).toEqual([a.dealId]);
     expect(m.lists.chargebacks.map((x) => x.id)).toEqual([d.dealId]);
+  });
+});
+
+describe("seller checks a return before the refund", () => {
+  async function returning(paidBy: "buyer" | "seller" = "seller") {
+    const ids = await paidDeal();
+    await payments.markShipped(ids.dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(ids.dealId);
+    shippoOn = true;
+    await db.update(user).set({ shipFrom: { name: "Jordan", street1: "1 Main St", city: "Evanston", state: "IL", zip: "60201", phone: "8475550100" } }).where(eq(user.id, "jordan"));
+    await db.update(deal).set({ shipTo: { name: "Maya", street1: "1 W Elm St", city: "Chicago", state: "IL", zip: "60610", phone: "3125550199" } }).where(eq(deal.id, ids.dealId));
+    await payments.reportProblem(ids.dealId, "maya", "Not the condition in the photos.");
+    await payments.resolveDispute(ids.dealId, "staff", { kind: "return", returnPaidBy: paidBy }, "Send it back.");
+    shippoOn = false;
+    calls.length = 0;
+    return ids;
+  }
+
+  it("refunds automatically 2 days after the return is delivered, not before", async () => {
+    const { dealId } = await returning();
+    const t0 = new Date();
+    await payments.markReturnDelivered(dealId, t0);
+    const [d] = await db.select().from(deal).where(eq(deal.id, dealId));
+    expect(d.returnDeliveredAt).not.toBeNull();
+    const day = 86_400_000;
+    expect((await payments.refundInspectedReturns(new Date(t0.getTime() + 1.9 * day))).done).toHaveLength(0);
+    expect(called("refunds.create")).toHaveLength(0);
+    expect((await payments.refundInspectedReturns(new Date(t0.getTime() + 2.1 * day))).done).toEqual([dealId]);
+    expect(await stage(dealId)).toBe("refunded");
+    expect(called("refunds.create")).toHaveLength(1);
+    const emails = await db.select().from(emailOutbox);
+    expect(emails.some((e) => e.to === "jordan@example.com" && e.subject.startsWith("The return was delivered: check it"))).toBe(true);
+  });
+
+  it("can't be checked before it arrives", async () => {
+    const { dealId } = await returning();
+    await expect(payments.acceptReturn(dealId, "jordan")).rejects.toThrow(/hasn't been delivered/);
+    await expect(payments.reportReturnProblem(dealId, "jordan", "Box was empty inside.")).rejects.toThrow(/hasn't been delivered/);
+  });
+
+  it("holds the refund when the seller says it isn't what they sent, and staff can pay the seller", async () => {
+    const { dealId } = await returning("buyer");
+    await payments.markReturnDelivered(dealId);
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      await payments.reportReturnProblem(dealId, "jordan", "The box came back with a different, worn pair.");
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+    expect(await stage(dealId)).toBe("disputed");
+    const open = (await db.select().from(dispute).where(eq(dispute.dealId, dealId))).find((x) => x.status === "open");
+    expect(open).toMatchObject({ openedById: "jordan" });
+    const emails = await db.select().from(emailOutbox);
+    expect(emails.some((e) => e.to === "staff@yabe.test" && e.subject.startsWith("A seller reported a problem with a return"))).toBe(true);
+    expect(emails.some((e) => e.to === "maya@example.com" && e.subject.startsWith("The seller reported a problem with your return"))).toBe(true);
+    // The daily job doesn't refund it while staff decide.
+    expect((await payments.refundInspectedReturns(later(5))).done).toHaveLength(0);
+    // It already came back once, so no second return.
+    await expect(
+      payments.resolveDispute(dealId, "staff", { kind: "return", returnPaidBy: "buyer" }, "Send it back again."),
+    ).rejects.toThrow(/already returned/);
+    await payments.resolveDispute(dealId, "staff", { kind: "seller" }, "The buyer kept the real item and sent back a different one.");
+    expect(await stage(dealId)).toBe("completed");
+    expect(called("refunds.create")).toHaveLength(0);
+    expect(called("transfers.create")).toHaveLength(1);
+  });
+});
+
+describe("old seller fees taken back from earlier payouts", () => {
+  /** Jordan has a paid sale, then owes a fee for a deal they never shipped. */
+  async function owesAfterPayout() {
+    const sold = await paidDeal();
+    await payments.markShipped(sold.dealId, "jordan", "USPS", "9400111899201");
+    await payments.markDelivered(sold.dealId);
+    await payments.confirmReceipt(sold.dealId, "maya");
+    const missed = await paidDeal();
+    await db.update(deal).set({ paidAt: new Date(Date.now() - 7 * 86_400_000) }).where(eq(deal.id, missed.dealId));
+    await payments.cancelUnshipped(missed.dealId, "maya");
+    calls.length = 0;
+    return { sold, missed };
+  }
+
+  it("waits 14 days for a new payout, then reverses it from the latest one", async () => {
+    const { sold, missed } = await owesAfterPayout();
+    expect((await payments.collectStaleSellerCharges(later(13))).done).toHaveLength(0);
+    expect(called("transfers.createReversal")).toHaveLength(0);
+    const out = await payments.collectStaleSellerCharges(later(15));
+    expect(out.done).toHaveLength(1);
+    const [rev] = called("transfers.createReversal");
+    expect(rev.args[0]).toBe(transfersMade[0].id);
+    expect(rev.args[1]).toMatchObject({ amount: 5_00 });
+    const [c] = await db.select().from(sellerCharge);
+    expect(c).toMatchObject({ dealId: missed.dealId, collectedCents: 5_00 });
+    expect(c.settledAt).not.toBeNull();
+    const [col] = await db.select().from(sellerChargeCollection);
+    expect(col).toMatchObject({ payoutDealId: sold.dealId, amountCents: 5_00 });
+    expect(col.reversalId).toMatch(/^trr_/);
+    const [entry] = await db.select().from(moneyEntry).where(eq(moneyEntry.kind, "seller_fee_reversal"));
+    expect(entry).toMatchObject({ dealId: missed.dealId, stripeCents: 5_00, key: `reversal:${col.reversalId}` });
+    expect(entry.lines).toContainEqual({ account: "Cancellation fees", debit: 0, credit: 5_00 });
+    // Settled: nothing more happens on later runs.
+    calls.length = 0;
+    await payments.collectStaleSellerCharges(later(16));
+    expect(called("transfers.createReversal")).toHaveLength(0);
+  });
+
+  it("tells staff once when Stripe can't take it back, and keeps it owed", async () => {
+    await owesAfterPayout();
+    reversalFails = true;
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    try {
+      await payments.collectStaleSellerCharges(later(15));
+      await payments.collectStaleSellerCharges(later(16));
+    } finally {
+      delete process.env.ADMIN_EMAILS;
+    }
+    const [c] = await db.select().from(sellerCharge);
+    expect(c.settledAt).toBeNull();
+    const issues = await db.select().from(moneyIssue);
+    expect(issues.filter((i) => i.key.startsWith("stale-fee:"))).toHaveLength(1);
+    expect(issues[0].message).toMatch(/Insufficient funds/);
+    const alerts = (await db.select().from(emailOutbox)).filter((e) => e.subject.startsWith("A seller owes Yabe a fee"));
+    expect(alerts).toHaveLength(1);
+    // Once it can be taken, the issue closes by itself.
+    reversalFails = false;
+    await payments.collectStaleSellerCharges(later(17));
+    const [after] = await db.select().from(moneyIssue).where(eq(moneyIssue.key, `stale-fee:${c.id}`));
+    expect(after.resolvedAt).not.toBeNull();
+  });
+
+  it("raises it for staff when the seller has no earlier payouts", async () => {
+    const missed = await paidDeal();
+    await db.update(deal).set({ paidAt: new Date(Date.now() - 7 * 86_400_000) }).where(eq(deal.id, missed.dealId));
+    await payments.cancelUnshipped(missed.dealId, "maya");
+    await payments.collectStaleSellerCharges(later(15));
+    const [issue] = await db.select().from(moneyIssue);
+    expect(issue.message).toMatch(/no earlier payouts/);
+  });
+
+  it("leaves waived fees alone", async () => {
+    await owesAfterPayout();
+    await db.update(sellerCharge).set({ waivedAt: new Date() });
+    await payments.collectStaleSellerCharges(later(15));
+    expect(called("transfers.createReversal")).toHaveLength(0);
   });
 });

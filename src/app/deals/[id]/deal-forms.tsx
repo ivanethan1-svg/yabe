@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { buyLabelAction, counterAction, markShippedAction, reportProblemAction, type FormState } from "@/app/actions";
+import { buyLabelAction, counterAction, markShippedAction, reportProblemAction, reportReturnProblemAction, type FormState } from "@/app/actions";
 
 export function ShipForm({ dealId }: { dealId: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(markShippedAction, {});
@@ -29,13 +29,14 @@ export function ShipForm({ dealId }: { dealId: string }) {
   );
 }
 
-export function ProblemForm({ dealId }: { dealId: string }) {
+/** The buyer reports a problem with the item, or (`isReturn`) the seller with a return that came back. */
+export function ProblemForm({ dealId, isReturn = false }: { dealId: string; isReturn?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [state, run, pending] = useActionState<FormState, FormData>(reportProblemAction, {});
+  const [state, run, pending] = useActionState<FormState, FormData>(isReturn ? reportReturnProblemAction : reportProblemAction, {});
   if (!open) {
     return (
       <button className="btn ghost wide" onClick={() => setOpen(true)}>
-        Report a problem
+        {isReturn ? "It's not what I sent" : "Report a problem"}
       </button>
     );
   }
@@ -44,10 +45,19 @@ export function ProblemForm({ dealId }: { dealId: string }) {
       <input type="hidden" name="dealId" value={dealId} />
       <label>
         What&apos;s wrong?
-        <textarea name="reason" rows={3} required minLength={10} maxLength={1000} placeholder="e.g. The left shoe has a scuff that wasn't in the photos." />
+        <textarea
+          name="reason"
+          rows={3}
+          required
+          minLength={10}
+          maxLength={1000}
+          placeholder={isReturn ? "e.g. The box came back with a different pair inside." : "e.g. The left shoe has a scuff that wasn't in the photos."}
+        />
       </label>
       <p className="who" style={{ margin: 0 }}>
-        The money stays on hold while Yabe reviews the chat and photos. Add photos of the problem in the chat.
+        {isReturn
+          ? "The buyer's refund waits while Yabe reviews it. Add photos of what came back (and the box and label) in the chat."
+          : "The money stays on hold while Yabe reviews the chat and photos. Add photos of the problem in the chat."}
       </p>
       <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Report the problem"}</button>
       <button type="button" className="btn ghost wide" onClick={() => setOpen(false)}>Never mind</button>

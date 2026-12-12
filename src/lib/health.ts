@@ -1,12 +1,13 @@
 import "server-only";
 import { and, count, gte, isNull, lt } from "drizzle-orm";
 import { db } from "@/db";
-import { emailOutbox, stripeEvent } from "@/db/schema";
+import { emailOutbox, sellerCharge, stripeEvent } from "@/db/schema";
 import { emailConfigured } from "@/lib/email";
 import { stripeIsLive } from "@/lib/mode";
 import { settingsCheck } from "@/lib/settings-check";
 import { lastSync } from "@/lib/stripe-sync";
 import { testToolsOn } from "@/lib/test-tools";
+import { STALE_SELLER_CHARGE_DAYS } from "@/lib/rules";
 
 export type Check = { label: string; ok: boolean; detail: string };
 
@@ -65,6 +66,26 @@ export async function systemCheck(now = new Date()): Promise<Check[]> {
       failedEvents.n > 0
         ? `${failedEvents.n} message(s) from Stripe failed for over an hour. Stripe keeps retrying for 3 days; the daily books check catches any money they miss.`
         : "All handled.",
+  });
+
+  // Fees the daily job couldn't take from a new payout or back from earlier ones.
+  const [staleFees] = await db
+    .select({ n: count() })
+    .from(sellerCharge)
+    .where(
+      and(
+        isNull(sellerCharge.settledAt),
+        isNull(sellerCharge.waivedAt),
+        lt(sellerCharge.createdAt, new Date(now.getTime() - (STALE_SELLER_CHARGE_DAYS + 1) * 24 * HOUR)),
+      ),
+    );
+  checks.push({
+    label: "Seller fees owed",
+    ok: staleFees.n === 0,
+    detail:
+      staleFees.n > 0
+        ? `${staleFees.n} fee(s) sellers owe are over ${STALE_SELLER_CHARGE_DAYS} days old and Stripe couldn't take them back. See the Money page's issues: contact the seller, pull it in Stripe, or waive it.`
+        : "None overdue.",
   });
 
   const live = stripeIsLive();

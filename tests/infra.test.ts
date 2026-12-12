@@ -48,7 +48,7 @@ describe("system check", () => {
   it("covers the daily job, emails, Stripe messages and the outside settings", async () => {
     delete process.env.STRIPE_SECRET_KEY;
     const labels = (await systemCheck()).map((c) => c.label);
-    expect(labels.slice(0, 4)).toEqual(["Daily job", "Emails", "Stripe messages", "Mode"]);
+    expect(labels.slice(0, 5)).toEqual(["Daily job", "Emails", "Stripe messages", "Seller fees owed", "Mode"]);
     expect(labels).toContain("Staff emails");
     expect(labels).toContain("Photo storage");
   });

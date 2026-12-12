@@ -104,6 +104,19 @@ export const DISPUTE_WINDOW_DAYS = 3;
  */
 export const NEW_SELLER_SALES = 3;
 export const NEW_SELLER_PAYOUT_DAYS = 7;
+/**
+ * A return delivered back to the seller: they have this many days to check it's what they
+ * sent before the buyer is refunded (eBay gives sellers 2 business days). Ethan, Dec 12.
+ */
+export const RETURN_INSPECTION_DAYS = 2;
+/**
+ * A cancellation fee still not taken out of a new payout after this many days is taken back
+ * from the seller's earlier payouts instead (a Stripe transfer reversal). If that fails, staff
+ * are told once. Ethan approved collecting stale fees this way, Dec 12.
+ */
+export const STALE_SELLER_CHARGE_DAYS = 14;
+/** The reason on a seller charge for a payout Stripe couldn't take back after a lost chargeback. */
+export const CLAWBACK_REASON = "Payout taken back after a lost card chargeback";
 
 /** DEFAULT: business days the seller has to ship (or hand over) after the buyer pays. */
 export const SHIP_WITHIN_BUSINESS_DAYS = 3;

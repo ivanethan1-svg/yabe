@@ -13,7 +13,9 @@ import {
   MIN_PRICE_CENTS,
   PAY_WITHIN_HOURS,
   PICKUP_AUTO_CONFIRM_DAYS,
+  RETURN_INSPECTION_DAYS,
   SHIP_WITHIN_BUSINESS_DAYS,
+  STALE_SELLER_CHARGE_DAYS,
 } from "./rules";
 import { formatMoney } from "./money";
 
@@ -259,6 +261,31 @@ export function lostPackageDue(
     d.lostFlaggedAt === null &&
     now.getTime() > d.shippedAt.getTime() + LOST_PACKAGE_DAYS * DAY_MS
   );
+}
+
+/** When a return delivered back to the seller is refunded, if the seller does nothing. */
+export function returnRefundDueAt(returnDeliveredAt: Date) {
+  return new Date(returnDeliveredAt.getTime() + RETURN_INSPECTION_DAYS * DAY_MS);
+}
+
+export function returnRefundDue(d: { stage: DealStage; returnDeliveredAt: Date | null }, now = new Date()) {
+  return d.stage === "returning" && d.returnDeliveredAt !== null && now > returnRefundDueAt(d.returnDeliveredAt);
+}
+
+/**
+ * The seller checks a return that reached them: they say it came back fine (the buyer is
+ * refunded now), or report that it isn't what they sent (the refund waits for staff).
+ */
+export function canInspectReturn(d: { stage: DealStage; returnDeliveredAt: Date | null }, role: Role): Verdict {
+  if (role !== "seller") return no("Only the seller checks a return.");
+  if (d.stage !== "returning") return no("This deal isn't being returned.");
+  if (!d.returnDeliveredAt) return no("The return hasn't been delivered to you yet.");
+  return ok;
+}
+
+/** A cancellation fee old enough to take back from the seller's earlier payouts. */
+export function sellerChargeStale(c: { createdAt: Date; settledAt: Date | null; waivedAt: Date | null }, now = new Date()) {
+  return !c.settledAt && !c.waivedAt && now.getTime() > c.createdAt.getTime() + STALE_SELLER_CHARGE_DAYS * DAY_MS;
 }
 
 /** Yabe staff settle a reported problem: pay the seller, or refund the buyer. */

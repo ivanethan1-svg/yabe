@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { deal, dispute, listing, moneyEntry, payment, sellerCharge, shipment, user, type JournalLine } from "@/db/schema";
 import { ACCOUNTS, INCOME_ACCOUNTS, netOf } from "./books";
 import { cardFeeEstimate } from "./money";
+import { CLAWBACK_REASON } from "./rules";
 
 // The staff "Returns & chargebacks" numbers. Every figure comes from a record
 // Yabe already keeps (deals, problem reports, labels, payments, the books), so
@@ -17,7 +18,6 @@ export type WindowDays = (typeof WINDOWS)[number];
 /** Members with this many incidents in 90 days are listed for a closer look. */
 export const REPEAT_THRESHOLD = 2;
 /** The seller-charge reason for a payout taken back after a lost chargeback (counted as a chargeback instead). */
-const CLAWBACK_REASON = "Payout taken back after a lost card chargeback";
 
 export type Fault = "buyer" | "seller" | "none";
 export type Outcome = "open" | "seller" | "partial" | "buyer" | "return";

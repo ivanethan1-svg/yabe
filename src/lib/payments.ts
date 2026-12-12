@@ -7,6 +7,7 @@ import {
   dispute,
   listing,
   message,
+  moneyIssue,
   payment,
   sellerCharge,
   sellerChargeCollection,
@@ -30,13 +31,17 @@ import {
   canMarkShipped,
   canPay,
   canReleaseByBuyer,
+  canInspectReturn,
   canReportProblem,
   disputeDeadline,
+  returnRefundDue,
+  returnRefundDueAt,
+  sellerChargeStale,
   isNewSeller,
   payoutDueAt,
   shipDeadline,
 } from "./deal-rules";
-import { bookDealClosed, bookPayment, bookRefund, bookSellerClawback, raiseIssue } from "./books";
+import { bookDealClosed, bookPayment, bookRefund, bookSellerClawback, bookSellerFeeReversal, raiseIssue } from "./books";
 import { check, DealError, expireOpenCheckouts, lockDeal, nameOf, note, type Tx } from "./deals";
 import { emailAdmins, emailDealParty } from "./email";
 import {
@@ -53,6 +58,7 @@ import {
 } from "./money";
 import {
   AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS,
+  CLAWBACK_REASON,
   DISPUTE_WINDOW_DAYS,
   isHighValue,
   isPickupOnly,
@@ -63,8 +69,10 @@ import {
   PAY_WITHIN_HOURS,
   PAYOUT_FAILURES_BEFORE_ALERT,
   PICKUP_AUTO_CONFIRM_DAYS,
+  RETURN_INSPECTION_DAYS,
   SHIP_WITHIN_BUSINESS_DAYS,
   SHIPS_TO_COUNTRIES,
+  STALE_SELLER_CHARGE_DAYS,
   TAX_CODE_BUYER_PROTECTION,
   TAX_CODE_ITEM,
   TAX_CODE_SHIPPING,
@@ -514,7 +522,7 @@ async function recheckShipment(s: typeof shipment.$inferSelect) {
   const status = await trackingStatus(s.carrier, s.trackingNumber);
   await db.update(shipment).set({ trackingStatus: status, updatedAt: new Date() }).where(eq(shipment.id, s.id));
   if (status !== "DELIVERED") return;
-  const done = s.isReturn ? finishReturn(s.dealId) : markDelivered(s.dealId);
+  const done = s.isReturn ? markReturnDelivered(s.dealId) : markDelivered(s.dealId);
   await done.catch((e) => {
     if (!(e instanceof DealError)) throw e; // already handled: nothing to do
   });
@@ -727,6 +735,110 @@ async function collectSellerCharges(tx: Tx, sellerId: string, payoutDealId: stri
       .where(eq(sellerCharge.id, c.id));
   }
   return taken;
+}
+
+/**
+ * Cancellation fees no new payout has covered in STALE_SELLER_CHARGE_DAYS are taken back
+ * from the seller's earlier payouts with Stripe transfer reversals, newest payout first.
+ * Stripe can only take what's still in the seller's Stripe balance (not what already went
+ * to their bank), so when it can't, staff are told once and the fee stays owed from the
+ * seller's next payouts.
+ */
+export async function collectStaleSellerCharges(now = new Date()) {
+  const cutoff = new Date(now.getTime() - STALE_SELLER_CHARGE_DAYS * 24 * 60 * 60 * 1000);
+  const open = await db
+    .select({ id: sellerCharge.id })
+    .from(sellerCharge)
+    .where(and(isNull(sellerCharge.settledAt), isNull(sellerCharge.waivedAt), lt(sellerCharge.createdAt, cutoff)));
+  const out = outcome();
+  for (const { id } of open) {
+    try {
+      if (await db.transaction((tx) => takeBackStaleCharge(tx, id, now))) out.done.push(id);
+    } catch (e) {
+      console.error(`Taking back seller fee ${id} failed`, e);
+      out.failed.push(id);
+    }
+  }
+  return out;
+}
+
+/** How many of the seller's most recent payouts Yabe tries to take an old fee back from. */
+const FEE_REVERSAL_PAYOUTS = 5;
+
+/** One stale fee: reverse what's owed from the seller's recent payouts. Returns whether any was taken. */
+async function takeBackStaleCharge(tx: Tx, chargeId: string, now: Date) {
+  const [c] = await tx.select().from(sellerCharge).where(eq(sellerCharge.id, chargeId)).for("update");
+  if (!c || !sellerChargeStale(c, now)) return false;
+  const owed = c.amountCents - c.collectedCents;
+  const payouts = await tx
+    .select({ dealId: payment.dealId, transferId: payment.transferId })
+    .from(payment)
+    .innerJoin(deal, eq(deal.id, payment.dealId))
+    .where(and(eq(deal.sellerId, c.sellerId), isNotNull(payment.transferId)))
+    .orderBy(desc(payment.updatedAt))
+    .limit(FEE_REVERSAL_PAYOUTS);
+  const stripe = getStripe();
+  const clawback = c.reason === CLAWBACK_REASON;
+  let taken = 0;
+  let problem = payouts.length ? "" : "they have no earlier payouts to take it from";
+  for (const pay of payouts) {
+    if (taken >= owed) break;
+    try {
+      const t = await stripe.transfers.retrieve(pay.transferId!);
+      const room = t.amount - (t.amount_reversed ?? 0);
+      const take = Math.min(owed - taken, room);
+      if (take <= 0) continue;
+      const reversal = await stripe.transfers.createReversal(
+        t.id,
+        { amount: take, metadata: { deal_id: pay.dealId, seller_charge_id: c.id, reason: "stale_seller_fee" } },
+        { idempotencyKey: `fee-reversal-${c.id}-${t.id}-${c.collectedCents + taken}` },
+      );
+      await tx
+        .insert(sellerChargeCollection)
+        .values({ chargeId: c.id, payoutDealId: pay.dealId, amountCents: reversal.amount, reversalId: reversal.id });
+      await bookSellerFeeReversal(tx, { dealId: c.dealId, reversalId: reversal.id, amountCents: reversal.amount, clawback });
+      taken += reversal.amount;
+    } catch (e) {
+      // Usually the seller's Stripe balance is empty (it went to their bank). Their other
+      // payouts draw on the same balance, so stop here.
+      problem = e instanceof Error ? e.message : String(e);
+      break;
+    }
+  }
+  const collected = c.collectedCents + taken;
+  const settled = collected >= c.amountCents;
+  if (taken > 0) {
+    await tx
+      .update(sellerCharge)
+      .set({ collectedCents: collected, settledAt: settled ? now : null })
+      .where(eq(sellerCharge.id, c.id));
+    await note(tx, c.dealId, `${formatMoney(taken)} of the ${formatMoney(c.amountCents)} the seller owed was taken back from their earlier payouts.`);
+    await emailDealParty(
+      tx,
+      c.dealId,
+      "seller",
+      `${formatMoney(taken)} taken back for a fee you owed`,
+      `You owed Yabe ${formatMoney(c.amountCents)} for this deal (${c.reason.toLowerCase()}), and no new payout came along in ${STALE_SELLER_CHARGE_DAYS} days to take it from. ` +
+        `So Yabe took ${formatMoney(taken)} back from your earlier payouts, from your Stripe balance.` +
+        (settled ? " You're all square now." : ` The other ${formatMoney(c.amountCents - collected)} comes out of your next payout.`),
+    );
+  }
+  if (!settled) {
+    const seller = await nameOf(tx, c.sellerId);
+    const message =
+      `${seller} still owes ${formatMoney(c.amountCents - collected)} (${c.reason}) from ${STALE_SELLER_CHARGE_DAYS}+ days ago. ` +
+      `No new payout covered it, and Stripe couldn't take it back from their earlier payouts: ${problem || "not enough left in them"}. ` +
+      "Yabe keeps trying daily and takes it from their next payout. You can also contact them, pull it in Stripe (Connect > the seller > Pull funds), or waive it on their member page.";
+    if (await raiseIssue(tx, `stale-fee:${c.id}`, message, { dealId: c.dealId })) {
+      await emailAdmins(tx, "A seller owes Yabe a fee Stripe couldn't collect", message, { href: `/admin/members/${c.sellerId}`, label: "See the member" });
+    }
+  } else {
+    await tx
+      .update(moneyIssue)
+      .set({ resolvedAt: now, resolution: "Collected automatically from the seller's earlier payouts." })
+      .where(and(eq(moneyIssue.key, `stale-fee:${c.id}`), isNull(moneyIssue.resolvedAt)));
+  }
+  return taken > 0;
 }
 
 /**
@@ -1043,6 +1155,7 @@ export async function resolveDispute(dealId: string, staffId: string, decision: 
       );
       record = { refundCents: cents };
     } else {
+      if (d.returnDeliveredAt) throw new DealError("This item was already returned once. Choose to pay the seller, a partial refund or a full refund.");
       await startReturn(tx, d, decision.returnPaidBy, explanation);
       record = { returnPaidBy: decision.returnPaidBy, fault: decision.returnPaidBy };
     }
@@ -1109,7 +1222,7 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     tx,
     d.id,
     `Yabe reviewed the problem and decided the item goes back to the seller: ${explanation} ${who} ` +
-      `${buyerRow.name} gets a prepaid label (${label.carrier}, tracking ${label.trackingNumber}) and is refunded once it's delivered back.`,
+      `${buyerRow.name} gets a prepaid label (${label.carrier}, tracking ${label.trackingNumber}) and is refunded once it's delivered back and the seller has had ${RETURN_INSPECTION_DAYS} days to check it.`,
   );
   await emailDealParty(
     tx,
@@ -1117,7 +1230,7 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     "buyer",
     "Send it back for your refund",
     `Yabe reviewed your problem report and decided on a return. Print the prepaid label from the deal page and send the item back. ` +
-      `You're refunded as soon as tracking shows it was delivered to the seller. ${who}\n\n${explanation}`,
+      `Once tracking shows the seller has it, they get ${RETURN_INSPECTION_DAYS} days to check it's what they sent, then you're refunded. ${who}\n\n${explanation}`,
     "Get the return label",
   );
   await emailDealParty(
@@ -1125,63 +1238,157 @@ async function startReturn(tx: Tx, d: typeof deal.$inferSelect, paidBy: "buyer" 
     d.id,
     "seller",
     "The item is coming back to you",
-    `Yabe reviewed the problem report and decided the item goes back to you at your saved address. The buyer is refunded once it arrives, so this sale won't be paid out.${faultFeeLine(fee)}\n\n${explanation}`,
+    `Yabe reviewed the problem report and decided the item goes back to you at your saved address. Once it arrives you have ${RETURN_INSPECTION_DAYS} days to check it's what you sent. The buyer is refunded after that, so this sale won't be paid out.${faultFeeLine(fee)}\n\n${explanation}`,
   );
 }
 
-/** The return was delivered back to the seller: refund the buyer. */
-export async function finishReturn(dealId: string) {
+/**
+ * Tracking shows the return reached the seller. The refund waits RETURN_INSPECTION_DAYS so
+ * the seller can check it's what they sent (not an empty box, a swapped item or new damage).
+ */
+export async function markReturnDelivered(dealId: string, now = new Date()) {
   await db.transaction(async (tx) => {
     const { d } = await lockDeal(tx, dealId, null);
     if (d.stage !== "returning") throw new DealError("This deal isn't being returned.");
-    const [settled] = await tx
-      .select()
-      .from(dispute)
-      .where(and(eq(dispute.dealId, d.id), eq(dispute.decision, "return")))
-      .orderBy(desc(dispute.resolvedAt))
-      .limit(1);
-    const [label] = await tx
-      .select()
-      .from(shipment)
-      .where(and(eq(shipment.dealId, d.id), eq(shipment.isReturn, true)));
-    const [p] = await tx
-      .select()
-      .from(payment)
-      .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
-    if (!p) throw new Error(`Deal ${d.id} has no payment to refund.`);
-    const buyerAtFault = settled?.returnPaidBy === "buyer";
-    const labelCost = buyerAtFault ? (label?.labelCostCents ?? 0) : 0;
-    // Buyer at fault: Yabe keeps its fees and the shipping it already paid for,
-    // and the sales tax charged on them.
-    const kept = buyerAtFault ? withTax(p, p.shippingCents + p.protectionCents) : 0;
-    const owed = Math.max(0, p.totalCents - p.refundedCents - kept - labelCost);
-    if (owed > 0) await refundBuyer(tx, d.id, "return-refund", owed, "return");
-    const now = new Date();
-    await tx.update(deal).set({ stage: "refunded", updatedAt: now }).where(eq(deal.id, d.id));
-    await bookDealClosed(tx, d.id, {}, buyerAtFault ? "Returned (buyer's side): refund less shipping and fees" : "Returned: full refund");
-    await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
+    if (d.returnDeliveredAt) return; // already told
+    await tx.update(deal).set({ returnDeliveredAt: now, updatedAt: now }).where(eq(deal.id, d.id));
+    const seller = await nameOf(tx, d.sellerId);
     const buyer = await nameOf(tx, d.buyerId);
+    const by = shortDay(returnRefundDueAt(now));
     await note(
       tx,
       d.id,
-      `The return was delivered back to the seller. ${buyer} was refunded ${formatMoney(owed)}` +
-        (buyerAtFault
-          ? ` (Yabe kept ${formatMoney(kept)} for shipping and buyer protection${p.taxCents ? " with their sales tax" : ""}, and ${formatMoney(labelCost)} for the return label was taken off).`
-          : "."),
+      `The return was delivered back to ${seller}, who has ${RETURN_INSPECTION_DAYS} days (until ${by}) to check it's the item they sent, ` +
+        `in the same condition. ${buyer} is refunded then, or sooner if ${seller} says it came back fine.`,
+    );
+    await emailDealParty(
+      tx,
+      d.id,
+      "seller",
+      "The return was delivered: check it",
+      `Tracking shows the item was delivered back to you. Open it and check it's the item you sent, in the same condition.\n\n` +
+        `If it is, tell Yabe on the deal page, or do nothing: the buyer is refunded automatically on ${by}.\n\n` +
+        `If it isn't (a different item, an empty box, or new damage), report it on the deal page before ${by} and add photos in the chat. ` +
+        "Yabe then holds the refund and reviews it.",
+      "Check the return",
     );
     await emailDealParty(
       tx,
       d.id,
       "buyer",
-      `You've been refunded ${formatMoney(owed)}`,
-      `The seller has the item back, so Yabe refunded you ${formatMoney(owed)}` +
-        (buyerAtFault
-          ? `: the item price minus the ${formatMoney(labelCost)} return label. Shipping and the buyer protection fee aren't refunded when the return is on the buyer's side`
-          : ", everything you paid") +
-        ". It usually shows on your card within 5 to 10 business days.",
+      "Your return was delivered",
+      `Tracking shows the seller has the item back. They have until ${by} to check it, then you're refunded.`,
     );
-    await emailDealParty(tx, d.id, "seller", "The return was delivered", "Tracking shows the item was delivered back to you.");
   });
+}
+
+/** The seller says the return came back as they sent it: refund the buyer now. */
+export async function acceptReturn(dealId: string, sellerId: string) {
+  await db.transaction(async (tx) => {
+    const { d, role } = await lockDeal(tx, dealId, sellerId);
+    check(canInspectReturn(d, role));
+    if (d.chargeback === "open" || d.chargeback === "lost") {
+      throw new DealError("The buyer's bank is disputing this payment, so Yabe staff will settle the refund.");
+    }
+    await refundReturn(tx, d, `${await nameOf(tx, sellerId)} checked the return and said it came back fine.`);
+  });
+}
+
+/**
+ * The seller says the return isn't what they sent. The refund waits and staff review it as a
+ * new problem: they can pay the seller, refund part, or refund the buyer.
+ */
+export async function reportReturnProblem(dealId: string, sellerId: string, reason: string) {
+  await db.transaction(async (tx) => {
+    const { d, role } = await lockDeal(tx, dealId, sellerId);
+    check(canInspectReturn(d, role));
+    const now = new Date();
+    await tx.update(deal).set({ stage: "disputed", updatedAt: now }).where(eq(deal.id, d.id));
+    await tx.insert(dispute).values({ dealId: d.id, openedById: sellerId, reason: `Problem with the return: ${reason}` });
+    const seller = await nameOf(tx, sellerId);
+    await note(
+      tx,
+      d.id,
+      `${seller} says the return isn't what they sent: "${reason}". The refund is on hold while Yabe reviews the chat, photos and tracking.`,
+    );
+    await emailDealParty(
+      tx,
+      d.id,
+      "buyer",
+      "The seller reported a problem with your return",
+      `${seller} says the item that came back isn't what they sent: "${reason}"\n\n` +
+        "Your refund is on hold while Yabe reviews the chat, photos and tracking. Reply in the deal chat with anything that helps, like photos of what you packed.",
+    );
+    await emailAdmins(
+      tx,
+      "A seller reported a problem with a return",
+      `${seller} says the return on a ${formatMoney(d.priceCents)} deal isn't what they sent: "${reason}". The buyer's refund waits for your decision.`,
+      { href: `/admin/deals/${d.id}`, label: "Review it" },
+    );
+  });
+}
+
+/** Refunds a return now, without waiting for the seller's check. Only the test tools use it. */
+export async function finishReturn(dealId: string) {
+  await db.transaction(async (tx) => {
+    const { d } = await lockDeal(tx, dealId, null);
+    if (d.stage !== "returning") throw new DealError("This deal isn't being returned.");
+    await refundReturn(tx, d, "The return was delivered back to the seller.");
+  });
+}
+
+/**
+ * Refunds the buyer for a return the seller has back: after the seller said it came back
+ * fine, or once their RETURN_INSPECTION_DAYS to check it passed. `why` starts the chat note.
+ */
+async function refundReturn(tx: Tx, d: typeof deal.$inferSelect, why: string) {
+  const [settled] = await tx
+    .select()
+    .from(dispute)
+    .where(and(eq(dispute.dealId, d.id), eq(dispute.decision, "return")))
+    .orderBy(desc(dispute.resolvedAt))
+    .limit(1);
+  const [label] = await tx
+    .select()
+    .from(shipment)
+    .where(and(eq(shipment.dealId, d.id), eq(shipment.isReturn, true)));
+  const [p] = await tx
+    .select()
+    .from(payment)
+    .where(and(eq(payment.dealId, d.id), eq(payment.status, "succeeded")));
+  if (!p) throw new Error(`Deal ${d.id} has no payment to refund.`);
+  const buyerAtFault = settled?.returnPaidBy === "buyer";
+  const labelCost = buyerAtFault ? (label?.labelCostCents ?? 0) : 0;
+  // Buyer at fault: Yabe keeps its fees and the shipping it already paid for,
+  // and the sales tax charged on them.
+  const kept = buyerAtFault ? withTax(p, p.shippingCents + p.protectionCents) : 0;
+  const owed = Math.max(0, p.totalCents - p.refundedCents - kept - labelCost);
+  if (owed > 0) await refundBuyer(tx, d.id, "return-refund", owed, "return");
+  const now = new Date();
+  await tx.update(deal).set({ stage: "refunded", updatedAt: now }).where(eq(deal.id, d.id));
+  await bookDealClosed(tx, d.id, {}, buyerAtFault ? "Returned (buyer's side): refund less shipping and fees" : "Returned: full refund");
+  await tx.update(listing).set({ status: "closed", updatedAt: now }).where(eq(listing.id, d.listingId));
+  const buyer = await nameOf(tx, d.buyerId);
+  await note(
+    tx,
+    d.id,
+    `${why} ${buyer} was refunded ${formatMoney(owed)}` +
+      (buyerAtFault
+        ? ` (Yabe kept ${formatMoney(kept)} for shipping and buyer protection${p.taxCents ? " with their sales tax" : ""}, and ${formatMoney(labelCost)} for the return label was taken off).`
+        : "."),
+  );
+  await emailDealParty(
+    tx,
+    d.id,
+    "buyer",
+    `You've been refunded ${formatMoney(owed)}`,
+    `${why} Yabe refunded you ${formatMoney(owed)}` +
+      (buyerAtFault
+        ? `: the item price minus the ${formatMoney(labelCost)} return label. Shipping and the buyer protection fee aren't refunded when the return is on the buyer's side`
+        : ", everything you paid") +
+      ". It usually shows on your card within 5 to 10 business days.",
+  );
+  await emailDealParty(tx, d.id, "seller", "The buyer was refunded", `${why} The buyer was refunded ${formatMoney(owed)}, so this sale won't be paid out.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1452,7 +1659,7 @@ export async function settleLostChargeback(dealId: string, staffId: string, outc
       console.error(`Transfer reversal failed for deal ${d.id}`, e);
       const [row] = await tx
         .insert(sellerCharge)
-        .values({ sellerId: d.sellerId, dealId: d.id, amountCents: paid, reason: "Payout taken back after a lost card chargeback" })
+        .values({ sellerId: d.sellerId, dealId: d.id, amountCents: paid, reason: CLAWBACK_REASON })
         .onConflictDoNothing()
         .returning({ id: sellerCharge.id });
       if (!row) {
@@ -1615,6 +1822,25 @@ export async function recheckShipments(now = new Date()) {
   return out;
 }
 
+/** Refunds returns the seller had RETURN_INSPECTION_DAYS to check and didn't report a problem with. */
+export async function refundInspectedReturns(now = new Date()) {
+  const due = await db
+    .select({ id: deal.id })
+    .from(deal)
+    .where(and(eq(deal.stage, "returning"), isNotNull(deal.returnDeliveredAt)));
+  return eachDeal(due.map((r) => r.id), "Return refund", async (tx, id) => {
+    const { d } = await lockDeal(tx, id, null);
+    if (!returnRefundDue(d, now)) return false;
+    if (d.chargeback === "open" || d.chargeback === "lost") return false; // staff decide (it's on their list)
+    await refundReturn(
+      tx,
+      d,
+      `The seller had ${RETURN_INSPECTION_DAYS} days to check the return and didn't report a problem with it.`,
+    );
+    return true;
+  });
+}
+
 /** Pays every seller whose dispute window has passed. */
 export async function releaseDuePayouts(now = new Date()) {
   const cutoff = new Date(now.getTime() - DISPUTE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
@@ -1676,16 +1902,39 @@ export async function runDailyJobs(now = new Date()) {
   const unshipped = await refundUnshippedDeals(now);
   const pickups = await autoConfirmPickups(now);
   const tracking = await recheckShipments(now);
+  const returns = await refundInspectedReturns(now);
   const payouts = await releaseDuePayouts(now);
+  const fees = await collectStaleSellerCharges(now);
   return {
     cancelledUnpaid: unpaid.done.length,
     refundedUnshipped: unshipped.done.length,
     pickupsConfirmed: pickups.done.length,
     deliveredOnRecheck: tracking.delivered.done.length,
     flaggedLost: tracking.flagged.done.length,
+    refundedReturns: returns.done.length,
     released: payouts.released,
-    failed: [...unpaid.failed, ...unshipped.failed, ...pickups.failed, ...tracking.delivered.failed, ...tracking.flagged.failed, ...payouts.failed],
+    feesTakenBack: fees.done.length,
+    failed: [
+      ...unpaid.failed,
+      ...unshipped.failed,
+      ...pickups.failed,
+      ...tracking.delivered.failed,
+      ...tracking.flagged.failed,
+      ...returns.failed,
+      ...payouts.failed,
+      ...fees.failed,
+    ],
   };
+}
+
+/** Test mode only: pretend the seller's time to check a return has passed, then refund it. */
+export async function skipReturnInspection(dealId: string) {
+  const past = new Date(Date.now() - (RETURN_INSPECTION_DAYS * 24 + 1) * 60 * 60 * 1000);
+  await db
+    .update(deal)
+    .set({ returnDeliveredAt: past })
+    .where(and(eq(deal.id, dealId), eq(deal.stage, "returning"), isNotNull(deal.returnDeliveredAt)));
+  return refundInspectedReturns();
 }
 
 /** Test mode only: pretend the dispute window has passed for one deal, then release it. */

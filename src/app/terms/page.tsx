@@ -15,12 +15,14 @@ import {
   PAY_WITHIN_HOURS,
   PICKUP_AUTO_CONFIRM_DAYS,
   PICKUP_ONLY_CATEGORIES,
+  RETURN_INSPECTION_DAYS,
   SELLER_FAULT_FEE_MAX_CENTS,
   SELLER_FAULT_FEE_RATE,
   SELLER_FEE_MIN_CENTS,
   SELLER_FEE_RATE,
   SHIP_WITHIN_BUSINESS_DAYS,
   SIGNATURE_FEE_CENTS,
+  STALE_SELLER_CHARGE_DAYS,
 } from "@/lib/rules";
 
 export const metadata = { title: "Terms of Service" };
@@ -105,8 +107,9 @@ export default function TermsPage() {
           <b>Cancellation fee:</b> if a deal falls through because of the seller (for example, the item wasn&apos;t
           shipped in time or wasn&apos;t as described), the seller owes {pct(SELLER_FAULT_FEE_RATE)} of the item price,
           at most {formatMoney(SELLER_FAULT_FEE_MAX_CENTS)}, or what the deal cost Yabe if that is more (the shipping
-          labels Yabe bought and the card processing fee our payment processor keeps). Yabe takes it out of the seller&apos;s next payouts. Yabe
-          may waive it, for example when a carrier lost the package.
+          labels Yabe bought and the card processing fee our payment processor keeps). Yabe takes it out of the seller&apos;s next payouts.
+          If no payout covers it within {STALE_SELLER_CHARGE_DAYS} days, Yabe may take it back from the seller&apos;s earlier payouts,
+          from their payout account. Yabe may waive it, for example when a carrier lost the package.
         </li>
         <li>
           <b>Buyer protection fee:</b> {pct(BUYER_PROTECTION_RATE)} of the agreed item price plus{" "}
@@ -184,8 +187,11 @@ export default function TermsPage() {
           Yabe, though it does not limit any rights you have under law.
         </li>
         <li>
-          If a return is needed, Yabe provides a prepaid return label and the refund is made once tracking shows the
-          seller has the item back. Whoever is at fault pays the return shipping: if it&apos;s the buyer, the label cost
+          If a return is needed, Yabe provides a prepaid return label. Once tracking shows the seller has the item
+          back, the seller has {RETURN_INSPECTION_DAYS} days to check it is the item they sent, in the same condition, and the buyer
+          is refunded after that (or sooner, if the seller says it came back fine). If the seller reports that what came
+          back isn&apos;t what they sent, the refund waits while Yabe reviews it, and Yabe may pay the seller instead or
+          refund only part. Whoever is at fault pays the return shipping: if it&apos;s the buyer, the label cost
           comes off their refund. If it&apos;s the seller, Yabe pays the label and the seller owes the cancellation fee.
         </li>
         <li>

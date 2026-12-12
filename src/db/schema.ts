@@ -240,6 +240,11 @@ export const deal = pgTable(
      * (NEW_SELLER_PAYOUT_DAYS). No problem can be reported after this.
      */
     receiptConfirmedAt: timestamp("receipt_confirmed_at"),
+    /**
+     * A return reached the seller. They get RETURN_INSPECTION_DAYS to check it before the
+     * buyer is refunded (or to report that it isn't what they sent).
+     */
+    returnDeliveredAt: timestamp("return_delivered_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
@@ -429,6 +434,11 @@ export const sellerChargeCollection = pgTable(
       .notNull()
       .references(() => deal.id, { onDelete: "cascade" }),
     amountCents: integer("amount_cents").notNull(),
+    /**
+     * Set when the fee was taken back from that earlier payout with a Stripe transfer
+     * reversal (trr_...), because no new payout came along to take it from.
+     */
+    reversalId: text("reversal_id"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [index("seller_charge_collection_deal_idx").on(t.payoutDealId)],
@@ -619,7 +629,7 @@ export const moneyEntry = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** What makes the event unique, like "payment:ch_123" or "close:<deal id>". Stops double-recording. */
     key: text("key").notNull().unique(),
-    /** payment, refund, deal_closed, card_fee, stripe_fee, chargeback, chargeback_won, bank_payout, bank_payout_failed, transfer_reversal, seller_clawback, other */
+    /** payment, refund, deal_closed, card_fee, stripe_fee, chargeback, chargeback_won, bank_payout, bank_payout_failed, transfer_reversal, seller_clawback, seller_fee_reversal, other */
     kind: text("kind").notNull(),
     /** No foreign key on purpose: the books outlive anything deleted from the site. */
     dealId: uuid("deal_id"),
