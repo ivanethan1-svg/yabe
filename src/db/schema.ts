@@ -224,6 +224,10 @@ export const deal = pgTable(
     chargeback: text("chargeback"),
     /** Stripe's id for that chargeback (du_...), for the staff link to Stripe. */
     chargebackDisputeId: text("chargeback_dispute_id"),
+    /** When the buyer's bank opened the chargeback (Stripe told Yabe). For the staff Returns & chargebacks page. */
+    chargebackOpenedAt: timestamp("chargeback_opened_at"),
+    /** When the bank decided it (won or lost). */
+    chargebackClosedAt: timestamp("chargeback_closed_at"),
     /**
      * After a lost chargeback on a deal whose seller was already paid, what staff decided:
      * "recovered" (seller at fault, payout taken back) or "absorbed" (Yabe takes the loss).
@@ -368,6 +372,11 @@ export const dispute = pgTable(
     returnPaidBy: text("return_paid_by"),
     /** For a "buyer" decision: whether the seller was at fault and charged the cancellation fee. */
     sellerAtFault: boolean("seller_at_fault"),
+    /**
+     * Who staff found at fault when the buyer got money back: "buyer", "seller" or "none" (nobody,
+     * e.g. the carrier lost it). Null when the seller was paid in full or for a partial refund.
+     */
+    fault: text("fault"),
     /** Staff's explanation, shown to both sides in the chat. */
     outcome: text("outcome"),
     resolvedById: text("resolved_by_id").references(() => user.id),

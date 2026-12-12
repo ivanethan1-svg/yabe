@@ -1590,3 +1590,62 @@ describe("resetting test data", () => {
     expect(people.find((u) => u.id === "jordan")).toMatchObject({ stripeAccountId: null, payoutsEnabled: false });
   });
 });
+
+describe("staff returns & chargebacks numbers", () => {
+  let n = 0;
+  async function delivered() {
+    const ids = await paidDeal();
+    await payments.markShipped(ids.dealId, "jordan", "USPS", `94001118993${String(++n).padStart(2, "0")}`);
+    await payments.markDelivered(ids.dealId);
+    return ids;
+  }
+
+  it("records who was at fault and when chargebacks open and close", async () => {
+    const a = await delivered();
+    await payments.reportProblem(a.dealId, "maya", "The box was empty when it came.");
+    await payments.resolveDispute(a.dealId, "staff", { kind: "buyer", sellerAtFault: true }, "Seller sent an empty box.");
+    const b = await delivered();
+    await payments.reportProblem(b.dealId, "maya", "Never got it.");
+    await payments.resolveDispute(b.dealId, "staff", { kind: "buyer", sellerAtFault: false }, "Lost by the carrier.");
+    const c = await delivered();
+    await payments.reportProblem(c.dealId, "maya", "Changed my mind, it's fine really.");
+    await payments.staffCancelDeal(c.dealId, "staff", "Buyer's side.", "buyer");
+    const faults = await db.select({ dealId: dispute.dealId, fault: dispute.fault }).from(dispute);
+    expect(Object.fromEntries(faults.map((f) => [f.dealId, f.fault]))).toEqual({ [a.dealId]: "seller", [b.dealId]: "none", [c.dealId]: "buyer" });
+
+    const d = await delivered();
+    const cb = { id: "du_m1", created: 1_765_000_000, charge: `ch_for_${d.sessionId}`, payment_intent: `pi_for_${d.sessionId}`, amount: 118_25, reason: "fraudulent", status: "needs_response" };
+    await payments.onChargebackOpened(cb as never);
+    await payments.onChargebackClosed({ ...cb, status: "lost" } as never);
+    const [row] = await db.select().from(deal).where(eq(deal.id, d.dealId));
+    expect(row.chargebackOpenedAt?.toISOString()).toBe(new Date(1_765_000_000_000).toISOString());
+    expect(row.chargebackClosedAt).toBeInstanceOf(Date);
+  });
+
+  it("counts returns, faults and chargebacks from the deals, and lists repeat members", async () => {
+    const { returnMetrics } = await import("@/lib/returns");
+    const a = await delivered();
+    await payments.reportProblem(a.dealId, "maya", "The box was empty when it came.");
+    await payments.resolveDispute(a.dealId, "staff", { kind: "buyer", sellerAtFault: true }, "Seller sent an empty box.");
+    const b = await delivered();
+    await payments.reportProblem(b.dealId, "maya", "A small scuff on the toe.");
+    await payments.resolveDispute(b.dealId, "staff", { kind: "seller" }, "The scuff was in the photos.");
+    await delivered(); // no problem
+    const d = await delivered();
+    const cb = { id: "du_m2", created: Math.floor(Date.now() / 1000), charge: `ch_for_${d.sessionId}`, payment_intent: `pi_for_${d.sessionId}`, amount: 118_25, reason: "fraudulent", status: "needs_response" };
+    await payments.onChargebackOpened(cb as never);
+
+    const m = await returnMetrics();
+    const [r30] = m.returns;
+    expect(r30).toMatchObject({ paid: 4, reported: 2, sellerPaid: 1, refunded: 1, moneyBack: 1, stillOpen: 0 });
+    expect(r30.fault).toEqual({ buyer: 0, seller: 1, none: 0, unset: 0 });
+    // The full refund: Stripe kept its $3.65 card fee; the seller's $5 cancellation fee came out of their next payout.
+    const [c30] = m.costs;
+    expect(c30).toMatchObject({ deals: 1, labelCents: 0, cardFeeCents: 3_65, keptCents: 0, collectedCents: 5_00, netCents: -1_35 });
+    expect(m.chargebacks[0]).toMatchObject({ opened: 1, open: 1, won: 0, lost: 0 });
+    // Maya: one chargeback filed + one report turned down. Jordan: at fault once + a chargeback on a sale.
+    expect(m.offenders.map((o) => [o.memberId, o.total]).sort()).toEqual([["jordan", 2], ["maya", 2]]);
+    expect(m.lists.moneyBack.map((x) => x.id)).toEqual([a.dealId]);
+    expect(m.lists.chargebacks.map((x) => x.id)).toEqual([d.dealId]);
+  });
+});

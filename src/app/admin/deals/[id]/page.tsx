@@ -40,7 +40,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
 
   return (
     <>
-      <Link href="/admin" className="who">← Staff home</Link>
+      <Link href="/admin" className="who">← Overview</Link>
       <div className="head" style={{ marginTop: 8 }}>
         <div>
           <h1>{c.title}</h1>

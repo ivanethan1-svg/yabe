@@ -25,7 +25,7 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
     .reduce((sum, c) => sum + c.amountCents - c.collectedCents, 0);
   return (
     <>
-      <Link href="/admin" className="who">← Staff home</Link>
+      <Link href="/admin" className="who">← Overview</Link>
       <div className="head" style={{ marginTop: 8 }}>
         <div>
           <h1>{u.name}</h1>

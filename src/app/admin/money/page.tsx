@@ -33,7 +33,6 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
 
   return (
     <>
-      <Link href="/admin" className="who">← Staff home</Link>
       <div className="head">
         <div>
           <h1>Money</h1>
