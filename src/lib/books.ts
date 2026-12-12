@@ -170,6 +170,23 @@ export async function bookSellerClawback(tx: Tx, a: { dealId: string; reversalId
   });
 }
 
+/**
+ * A fee the seller owed (from `dealId`) was taken back from one of their earlier payouts.
+ * A cancellation fee is income; a payout still owed after a lost chargeback makes up that loss.
+ */
+export async function bookSellerFeeReversal(tx: Tx, a: { dealId: string; reversalId: string; amountCents: number; clawback: boolean }) {
+  return book(tx, {
+    key: `reversal:${a.reversalId}`,
+    kind: a.clawback ? "seller_clawback" : "seller_fee_reversal",
+    dealId: a.dealId,
+    stripeId: a.reversalId,
+    lines: [dr(ACCOUNTS.stripe, a.amountCents), cr(a.clawback ? ACCOUNTS.losses : ACCOUNTS.cancellationFees, a.amountCents)],
+    memo: a.clawback
+      ? `${formatMoney(a.amountCents)} still owed after a lost chargeback, taken back from the seller's earlier payout`
+      : `Cancellation fee of ${formatMoney(a.amountCents)} taken back from the seller's earlier payout`,
+  });
+}
+
 /** What the books still hold for a deal in "Deals in progress". */
 export async function heldForDeal(tx: Tx, dealId: string) {
   const rows = await tx.select({ lines: moneyEntry.lines }).from(moneyEntry).where(eq(moneyEntry.dealId, dealId));

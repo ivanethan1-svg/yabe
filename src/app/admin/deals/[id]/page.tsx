@@ -49,6 +49,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
             {d.chargeback && <> · chargeback: <b>{d.chargeback}</b></>}
             {d.lostFlaggedAt && d.stage === "shipped" && <> · <b>possibly lost</b> (flagged {when(d.lostFlaggedAt)})</>}
             {d.payoutFailures > 0 && <> · payout failed {d.payoutFailures}×</>}
+            {d.returnDeliveredAt && <> · return delivered to the seller {when(d.returnDeliveredAt)}</>}
           </p>
         </div>
       </div>
@@ -80,7 +81,13 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
         <aside style={{ display: "grid", gap: 16 }}>
           {c.disputes.map((x) => (
             <div key={x.id} className="panel">
-              <b>{x.status === "open" ? "Problem reported" : `Settled: ${DECISION[x.decision ?? ""] ?? x.decision}`}</b>
+              <b>
+                {x.status === "open"
+                  ? x.openedById === d.sellerId
+                    ? "Seller reported a problem with the return"
+                    : "Problem reported"
+                  : `Settled: ${DECISION[x.decision ?? ""] ?? x.decision}`}
+              </b>
               <p className="note">&ldquo;{x.reason}&rdquo;</p>
               <small className="who">Reported {when(x.createdAt)}{x.resolvedAt && ` · settled ${when(x.resolvedAt)}`}</small>
               {x.refundCents !== null && <small className="who">Refunded {formatMoney(x.refundCents)}</small>}
@@ -221,7 +228,7 @@ export default async function StaffDealPage({ params }: PageProps<"/admin/deals/
                 price={formatMoney(d.priceCents)}
                 sellerName={c.sellerName}
                 buyerName={c.buyerName}
-                canReturn={!pickup}
+                canReturn={!pickup && !d.returnDeliveredAt}
               />
             </div>
           )}

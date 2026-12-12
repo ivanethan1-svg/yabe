@@ -11,6 +11,7 @@ import { auth } from "@/lib/auth";
 import { emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
+  acceptReturn,
   buyYabeLabel,
   cancelUnshipped,
   confirmPickup,
@@ -20,10 +21,13 @@ import {
   markShipped,
   payoutSetupLink,
   refreshPayoutStatus,
+  markReturnDelivered,
   reportProblem,
+  reportReturnProblem,
   resolveDispute,
   settleLostChargeback,
   skipDisputeWindow,
+  skipReturnInspection,
   staffCancelDeal,
   startCheckout,
   type DisputeDecision,
@@ -362,6 +366,19 @@ export async function reportProblemAction(_prev: FormState, form: FormData): Pro
   return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason));
 }
 
+/** The seller says a return came back as they sent it: the buyer is refunded now. */
+export async function acceptReturnAction(_prev: FormState, form: FormData) {
+  return dealStep(form, acceptReturn);
+}
+
+/** The seller says a return isn't what they sent: the refund waits for staff. */
+export async function reportReturnProblemAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const reason = String(form.get("reason") ?? "").trim();
+  if (reason.length < 10) return { error: "Tell us what's wrong in a sentence or two." };
+  if (reason.length > 1000) return { error: "Keep it under 1,000 characters." };
+  return dealStep(form, (dealId, userId) => reportReturnProblem(dealId, userId, reason));
+}
+
 export async function cancelUnshippedAction(_prev: FormState, form: FormData) {
   return dealStep(form, cancelUnshipped);
 }
@@ -373,6 +390,22 @@ export async function testDeliverAction(_prev: FormState, form: FormData) {
   return dealStep(form, async (dealId, userId) => {
     if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
     await markDelivered(dealId);
+  });
+}
+
+export async function testReturnDeliveredAction(_prev: FormState, form: FormData) {
+  if (!testToolsOn()) return { error: "Test tools are off." };
+  return dealStep(form, async (dealId, userId) => {
+    if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
+    await markReturnDelivered(dealId);
+  });
+}
+
+export async function testSkipReturnCheckAction(_prev: FormState, form: FormData) {
+  if (!testToolsOn()) return { error: "Test tools are off." };
+  return dealStep(form, async (dealId, userId) => {
+    if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
+    await skipReturnInspection(dealId);
   });
 }
 

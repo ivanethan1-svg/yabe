@@ -3,6 +3,9 @@ import {
   canAccept,
   canBackOut,
   canConfirm,
+  canInspectReturn,
+  returnRefundDue,
+  sellerChargeStale,
   canUndoConfirm,
   completesConfirm,
   currentStep,
@@ -127,5 +130,33 @@ describe("counter-offers", () => {
     expect(canAnswerCounter(pending, "seller").ok).toBe(false);
     expect(canAnswerCounter(talking, "buyer").ok).toBe(false);
     expect(canConfirm(pending, "buyer")).toMatchObject({ ok: false, reason: expect.stringContaining("counter") });
+  });
+});
+
+describe("returns the seller checks", () => {
+  const t0 = new Date("2026-12-01T12:00:00Z");
+  const day = 86_400_000;
+  it("refunds 2 days after the return is delivered", () => {
+    expect(returnRefundDue({ stage: "returning", returnDeliveredAt: null }, new Date(t0.getTime() + 5 * day))).toBe(false);
+    expect(returnRefundDue({ stage: "returning", returnDeliveredAt: t0 }, new Date(t0.getTime() + 1.5 * day))).toBe(false);
+    expect(returnRefundDue({ stage: "returning", returnDeliveredAt: t0 }, new Date(t0.getTime() + 2.5 * day))).toBe(true);
+    expect(returnRefundDue({ stage: "disputed", returnDeliveredAt: t0 }, new Date(t0.getTime() + 2.5 * day))).toBe(false);
+  });
+  it("only the seller checks it, once it's back", () => {
+    expect(canInspectReturn({ stage: "returning", returnDeliveredAt: t0 }, "seller").ok).toBe(true);
+    expect(canInspectReturn({ stage: "returning", returnDeliveredAt: t0 }, "buyer").ok).toBe(false);
+    expect(canInspectReturn({ stage: "returning", returnDeliveredAt: null }, "seller").ok).toBe(false);
+  });
+});
+
+describe("old seller fees", () => {
+  const t0 = new Date("2026-12-01T12:00:00Z");
+  const at = (days: number) => new Date(t0.getTime() + days * 86_400_000);
+  it("are stale after 14 days, unless settled or waived", () => {
+    const c = { createdAt: t0, settledAt: null, waivedAt: null };
+    expect(sellerChargeStale(c, at(13))).toBe(false);
+    expect(sellerChargeStale(c, at(15))).toBe(true);
+    expect(sellerChargeStale({ ...c, settledAt: at(1) }, at(15))).toBe(false);
+    expect(sellerChargeStale({ ...c, waivedAt: at(1) }, at(15))).toBe(false);
   });
 });

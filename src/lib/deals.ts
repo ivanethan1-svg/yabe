@@ -62,6 +62,8 @@ export type DealView = {
   receiptConfirmed: boolean;
   /** Sales the seller has been paid for (new sellers' payouts wait longer). */
   sellerPaidSales: number;
+  /** A return reached the seller, who is checking it before the buyer's refund. */
+  returnDeliveredAt: Date | null;
   role: Role;
 };
 
@@ -82,6 +84,7 @@ const dealColumns = {
   sellerPayoutsReady: sellerUser.payoutsEnabled,
   sellerPaidSales: sellerUser.paidSales,
   receiptConfirmedAt: deal.receiptConfirmedAt,
+  returnDeliveredAt: deal.returnDeliveredAt,
   counterCents: deal.counterCents,
   shippingCents: deal.shippingCents,
   paidAt: deal.paidAt,

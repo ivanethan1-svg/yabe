@@ -227,11 +227,11 @@ async function runSync(now: Date): Promise<SyncResult> {
   const own = await db
     .select()
     .from(moneyEntry)
-    .where(and(inArray(moneyEntry.kind, ["payment", "refund", "deal_closed", "seller_clawback"]), gte(moneyEntry.occurredAt, from), lte(moneyEntry.occurredAt, coveredTo)));
+    .where(and(inArray(moneyEntry.kind, ["payment", "refund", "deal_closed", "seller_clawback", "seller_fee_reversal"]), gte(moneyEntry.occurredAt, from), lte(moneyEntry.occurredAt, coveredTo)));
   for (const e of own) {
     if (!e.stripeId || e.stripeCents === 0) continue;
     if (!sources.has(e.stripeId)) {
-      await issue(`missing:${e.key}`, `Yabe recorded a ${formatMoney(Math.abs(e.stripeCents))} ${e.kind === "payment" ? "payment" : e.kind === "refund" ? "refund" : e.kind === "seller_clawback" ? "payout taken back from a seller" : "seller transfer"} that Stripe doesn't show.`, {
+      await issue(`missing:${e.key}`, `Yabe recorded a ${formatMoney(Math.abs(e.stripeCents))} ${e.kind === "payment" ? "payment" : e.kind === "refund" ? "refund" : e.kind === "seller_clawback" || e.kind === "seller_fee_reversal" ? "payout taken back from a seller" : "seller transfer"} that Stripe doesn't show.`, {
         dealId: e.dealId,
         stripeId: e.stripeId,
       });

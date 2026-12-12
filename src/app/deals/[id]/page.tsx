@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   acceptCounterAction,
+  acceptReturnAction,
   backOutAction,
   declineCounterAction,
   cancelUnshippedAction,
@@ -12,6 +13,8 @@ import {
   handOverAction,
   payAction,
   testDeliverAction,
+  testReturnDeliveredAction,
+  testSkipReturnCheckAction,
   testSkipWindowAction,
   undoConfirmAction,
 } from "@/app/actions";
@@ -29,13 +32,14 @@ import {
   payoutDueAt,
   payDeadline,
   pickupAutoConfirmAt,
+  returnRefundDueAt,
   shipDeadline,
   stepsFor,
   type DealFacts,
 } from "@/lib/deal-rules";
 import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
 import { BUYER_PROTECTION_LABEL, buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
-import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, SIGNATURE_FEE_CENTS } from "@/lib/rules";
+import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, RETURN_INSPECTION_DAYS, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, ProblemForm, ShipForm } from "./deal-forms";
@@ -398,13 +402,21 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
         </p>
       );
 
-    case "returning":
-      return d.role === "buyer"
-        ? stack(
+    case "returning": {
+      const back = d.returnDeliveredAt;
+      const by = back ? shortDate(returnRefundDueAt(back)) : "";
+      if (d.role === "buyer") {
+        return back ? (
+          <p className="note">
+            <b>Delivered back to {otherName}.</b> They have until {by} to check it&apos;s what you sent, then you&apos;re
+            refunded.
+          </p>
+        ) : (
+          stack(
             <>
               <p className="note">
-                <b>Send it back for your refund.</b> Print the prepaid label, pack the item and drop it off. You&apos;re
-                refunded as soon as tracking shows {otherName} has it.
+                <b>Send it back for your refund.</b> Print the prepaid label, pack the item and drop it off. Once tracking
+                shows {otherName} has it, they get {RETURN_INSPECTION_DAYS} days to check it, then you&apos;re refunded.
               </p>
               <a className="btn wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
                 Print the return label
@@ -419,14 +431,40 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
                   )}
                 </small>
               )}
+              <ReturnTestTools d={d} />
+            </>,
+          )
+        );
+      }
+      return back
+        ? stack(
+            <>
+              <p className="note">
+                <b>The return was delivered to you. Check it by {by}.</b> Is it the item you sent, in the same condition? If
+                you do nothing, {otherName} is refunded on {by}.
+              </p>
+              <ActionButton
+                action={acceptReturnAction}
+                fields={fields}
+                className="btn wide"
+                label={`It came back fine, refund ${otherName}`}
+                confirmText={`Refund ${otherName} now? Only do this once you've checked the item is what you sent.`}
+              />
+              <ProblemForm dealId={d.id} isReturn />
+              <ReturnTestTools d={d} />
             </>,
           )
         : stack(
             <>
               {wait(`Coming back to you${x.returnLabel ? ` · ${x.returnLabel.carrier} ${x.returnLabel.trackingNumber}` : ""}`)}
-              <small className="who">Yabe decided on a return. The buyer is refunded once it&apos;s delivered back to your saved address.</small>
+              <small className="who">
+                Yabe decided on a return. Once it&apos;s delivered back to your saved address you get {RETURN_INSPECTION_DAYS} days to
+                check it before the buyer is refunded.
+              </small>
+              <ReturnTestTools d={d} />
             </>,
           );
+    }
 
     case "refunded":
       return (
@@ -454,6 +492,17 @@ function TestTools({ d }: { d: DealView }) {
   ) : d.stage === "delivered" ? (
     <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label={`Test mode: skip ahead ${isNewSeller(d.sellerPaidSales) ? NEW_SELLER_PAYOUT_DAYS : 3} days`} />
   ) : null;
+}
+
+/** Test-mode shortcuts for a return: the carrier delivers it, then the seller's check time passes. */
+function ReturnTestTools({ d }: { d: DealView }) {
+  if (!testTools()) return null;
+  const fields = { dealId: d.id };
+  return d.returnDeliveredAt ? (
+    <ActionButton action={testSkipReturnCheckAction} fields={fields} className="btn ghost wide" label={`Test mode: skip ahead ${RETURN_INSPECTION_DAYS} days`} />
+  ) : (
+    <ActionButton action={testReturnDeliveredAction} fields={fields} className="btn ghost wide" label="Test mode: carrier delivers the return" />
+  );
 }
 
 function Summary({ d }: { d: DealView }) {
