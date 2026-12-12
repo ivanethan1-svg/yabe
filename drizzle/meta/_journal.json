@@ -134,6 +134,13 @@
       "when": 1797051352615,
       "tag": "0018_bidding",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797052911993,
+      "tag": "0019_staff_sign_in_codes",
+      "breakpoints": true
     }
   ]
 }

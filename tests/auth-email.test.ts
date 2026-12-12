@@ -19,7 +19,7 @@ const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, i
 });
 
 const { auth } = await import("@/lib/auth");
-const { isAdmin } = await import("@/lib/admin");
+const { isAdmin, isStaffAccount } = await import("@/lib/admin");
 
 const linkIn = (text: string) => text.match(/https:\/\/\S+/)![0];
 const h = () => new Headers({ origin: "https://yabe.test" });
@@ -92,13 +92,89 @@ describe("password reset", () => {
   });
 });
 
+describe("staff sign-in codes", () => {
+  // Turns Set-Cookie headers into a Cookie header, keeping cookies from earlier steps.
+  const jar = new Map<string, string>();
+  const keep = (res: Headers) => {
+    for (const c of res.getSetCookie()) {
+      const [pair] = c.split(";");
+      const i = pair.indexOf("=");
+      const value = pair.slice(i + 1);
+      if (value) jar.set(pair.slice(0, i), value);
+      else jar.delete(pair.slice(0, i));
+    }
+  };
+  const withJar = () => {
+    const hh = h();
+    hh.set("cookie", [...jar].map(([k, v]) => `${k}=${v}`).join("; "));
+    return hh;
+  };
+  // The app's setup key is the secret in Base32, as an authenticator app reads it.
+  const codeFor = async (setupKey: string) => {
+    const { base32 } = await import("@better-auth/utils/base32");
+    const secret = new TextDecoder().decode(base32.decode(setupKey));
+    return (await import("@better-auth/utils/otp")).createOTP(secret).totp();
+  };
+
+  it("after the password, the account needs a code from the app (or a backup code) to get a session", async () => {
+    jar.clear();
+    await signUp();
+    await db.update(user).set({ emailVerified: true }).where(eq(user.email, "maya@example.com"));
+    const signIn = () =>
+      auth.api.signInEmail({ body: { email: "maya@example.com", password: "correct horse" }, headers: withJar(), returnHeaders: true });
+    keep((await signIn()).headers);
+
+    // Set up: the password again, then the first code from the app.
+    await expect(auth.api.enableTwoFactor({ body: { password: "wrong password" }, headers: withJar() })).rejects.toThrow();
+    const setup = await auth.api.enableTwoFactor({ body: { password: "correct horse", issuer: "Yabe" }, headers: withJar() });
+    if (setup.method !== "totp") throw new Error("expected an authenticator setup");
+    const secret = new URL(setup.totpURI).searchParams.get("secret")!;
+    expect(setup.backupCodes.length).toBeGreaterThanOrEqual(8);
+    expect((await db.select().from(user).where(eq(user.email, "maya@example.com")))[0].twoFactorEnabled).toBe(false);
+    const on = await auth.api.verifyTOTP({ body: { code: await codeFor(secret) }, headers: withJar(), returnHeaders: true });
+    keep(on.headers);
+    expect((await db.select().from(user).where(eq(user.email, "maya@example.com")))[0].twoFactorEnabled).toBe(true);
+
+    // A fresh sign-in: the password alone gives no session.
+    jar.clear();
+    const first = await signIn();
+    expect(first.response).toMatchObject({ twoFactorRedirect: true });
+    keep(first.headers);
+    expect(await auth.api.getSession({ headers: withJar() })).toBeNull();
+    await expect(auth.api.verifyTOTP({ body: { code: "000000" }, headers: withJar() })).rejects.toThrow();
+    const done = await auth.api.verifyTOTP({ body: { code: await codeFor(secret) }, headers: withJar(), returnHeaders: true });
+    keep(done.headers);
+    expect((await auth.api.getSession({ headers: withJar() }))?.user.email).toBe("maya@example.com");
+
+    // A backup code works once instead of the app.
+    jar.clear();
+    keep((await signIn()).headers);
+    const backup = await auth.api.verifyBackupCode({ body: { code: setup.backupCodes[0] }, headers: withJar(), returnHeaders: true });
+    keep(backup.headers);
+    expect((await auth.api.getSession({ headers: withJar() }))?.user.email).toBe("maya@example.com");
+    jar.clear();
+    keep((await signIn()).headers);
+    await expect(auth.api.verifyBackupCode({ body: { code: setup.backupCodes[0] }, headers: withJar() })).rejects.toThrow();
+  });
+
+  it("the public addresses for codes are closed: only Yabe's own forms (with their limits) reach them", async () => {
+    for (const path of ["/two-factor/enable", "/two-factor/disable", "/two-factor/verify-totp", "/two-factor/verify-backup-code"]) {
+      const res = await auth.handler(new Request(`https://yabe.test/api/auth${path}`, { method: "POST", headers: h(), body: "{}" }));
+      expect(res.status).toBe(404);
+    }
+  });
+});
+
 describe("staff", () => {
   it("are listed in ADMIN_EMAILS and have confirmed their email", () => {
     process.env.ADMIN_EMAILS = "Ethan@Example.com, other@example.com";
     try {
-      expect(isAdmin({ email: "ethan@example.com", emailVerified: true })).toBe(true);
-      expect(isAdmin({ email: "ethan@example.com", emailVerified: false })).toBe(false);
-      expect(isAdmin({ email: "maya@example.com", emailVerified: true })).toBe(false);
+      expect(isAdmin({ email: "ethan@example.com", emailVerified: true, twoFactorEnabled: true })).toBe(true);
+      expect(isAdmin({ email: "ethan@example.com", emailVerified: false, twoFactorEnabled: true })).toBe(false);
+      expect(isAdmin({ email: "maya@example.com", emailVerified: true, twoFactorEnabled: true })).toBe(false);
+      // Staff powers need sign-in codes on, not just a listed email.
+      expect(isAdmin({ email: "ethan@example.com", emailVerified: true, twoFactorEnabled: false })).toBe(false);
+      expect(isStaffAccount({ email: "ethan@example.com", emailVerified: true })).toBe(true);
       expect(isAdmin(null)).toBe(false);
     } finally {
       delete process.env.ADMIN_EMAILS;

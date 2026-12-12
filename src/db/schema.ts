@@ -53,6 +53,8 @@ export const user = pgTable("user", {
    * wait longer (NEW_SELLER_SALES in rules.ts), in case a card turns out to be stolen.
    */
   paidSales: integer("paid_sales").notNull().default(0),
+  /** Sign-in asks for a code from an authenticator app too. Required for Yabe staff (see admin.ts). */
+  twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -94,6 +96,24 @@ export const account = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [index("account_user_idx").on(t.userId)],
+);
+
+/** Better Auth's two-factor plugin: the authenticator app secret and backup codes, both encrypted. */
+export const twoFactor = pgTable(
+  "two_factor",
+  {
+    id: text("id").primaryKey(),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** False until the first code from the app is checked. */
+    verified: boolean("verified").notNull().default(true),
+    failedVerificationCount: integer("failed_verification_count").notNull().default(0),
+    lockedUntil: timestamp("locked_until"),
+  },
+  (t) => [index("two_factor_user_idx").on(t.userId), index("two_factor_secret_idx").on(t.secret)],
 );
 
 export const verification = pgTable("verification", {

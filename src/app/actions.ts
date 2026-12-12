@@ -5,10 +5,11 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { removeListing, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember, waiveSellerCharge } from "@/lib/admin";
+import { isStaffAccount, removeListing, signOutOtherSessions, renameMember, requireAdmin, suspendedEmail, suspendMember, unsuspendMember, waiveSellerCharge } from "@/lib/admin";
 import { logStaffAction } from "@/lib/audit";
 import { auth } from "@/lib/auth";
-import { emailConfigured, flushEmailsSoon } from "@/lib/email";
+import { db } from "@/db";
+import { emailAdmins, emailConfigured, flushEmailsSoon } from "@/lib/email";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
   acceptReturn,
@@ -126,9 +127,13 @@ export async function signIn(_prev: FormState, form: FormData): Promise<FormStat
   if (await suspendedEmail(email)) {
     return { error: "This account is suspended. Email Yabe support if you think that's a mistake.", values: formValues(form) };
   }
+  let needsCode = false;
   try {
     const callbackURL = `/verified?next=${encodeURIComponent(safeNext(form.get("next")))}`;
-    await auth.api.signInEmail({ body: { email, password, callbackURL }, headers: await headers() });
+    const result = await auth.api.signInEmail({ body: { email, password, callbackURL }, headers: await headers() });
+    // Staff accounts sign in with a code from their authenticator app too: the password
+    // only earned a short-lived "code needed" cookie, not a session.
+    needsCode = typeof result === "object" && result !== null && "twoFactorRedirect" in result && Boolean(result.twoFactorRedirect);
   } catch (e) {
     if (e instanceof APIError && e.body?.code === "EMAIL_NOT_VERIFIED") {
       return {
@@ -141,7 +146,82 @@ export async function signIn(_prev: FormState, form: FormData): Promise<FormStat
     }
     throw e;
   }
+  if (needsCode) redirect(`/sign-in/code?next=${encodeURIComponent(safeNext(form.get("next")))}`);
   redirect(safeNext(form.get("next")));
+}
+
+/** The second sign-in step for staff: the 6-digit code from their authenticator app, or one of their backup codes. */
+export async function signInCode(_prev: FormState, form: FormData): Promise<FormState> {
+  const backup = form.get("kind") === "backup";
+  const code = String(form.get("code") ?? "").replace(/\s/g, "");
+  if (!code) return { error: backup ? "Enter one of your backup codes." : "Enter the 6-digit code from your app." };
+  if (!(await allowAttempt(`sign-in-code:ip:${await clientIp()}`, 10, 15 * 60))) return { error: TOO_MANY };
+  try {
+    if (backup) await auth.api.verifyBackupCode({ body: { code }, headers: await headers() });
+    else await auth.api.verifyTOTP({ body: { code }, headers: await headers() });
+  } catch (e) {
+    if (e instanceof APIError) {
+      if (/cookie|TOO_MANY/i.test(`${e.body?.code ?? ""} ${e.message}`)) {
+        return { error: "This sign-in timed out or had too many wrong codes. Sign in with your password again." };
+      }
+      return { error: backup ? "That backup code didn't work. Each one works only once." : "That code didn't work. Use the newest code from your app." };
+    }
+    throw e;
+  }
+  redirect(safeNext(form.get("next")));
+}
+
+export type StaffCodesState = FormState & { qrSvg?: string; setupKey?: string; backupCodes?: string[] };
+
+/**
+ * Staff turn on sign-in codes, step 1: their password again, then Yabe shows a QR code
+ * for the authenticator app and the one-time backup codes. Codes aren't on until step 2.
+ */
+export async function startStaffCodes(_prev: StaffCodesState, form: FormData): Promise<StaffCodesState> {
+  const me = await requireUser("/staff-codes");
+  if (!isStaffAccount(me)) return { error: "Only Yabe staff accounts use sign-in codes." };
+  if (me.twoFactorEnabled) redirect("/admin");
+  if (!(await allowAttempt(`staff-codes:user:${me.id}`, 5, 15 * 60))) return { error: TOO_MANY };
+  let res: Awaited<ReturnType<typeof auth.api.enableTwoFactor>>;
+  try {
+    res = await auth.api.enableTwoFactor({ body: { password: String(form.get("password") ?? ""), issuer: "Yabe" }, headers: await headers() });
+  } catch (e) {
+    if (e instanceof APIError) return { error: "That password isn't right." };
+    throw e;
+  }
+  if (res.method !== "totp") throw new Error("Better Auth did not return an authenticator setup.");
+  const QRCode = (await import("qrcode")).default;
+  return {
+    qrSvg: await QRCode.toString(res.totpURI, { type: "svg", margin: 1, errorCorrectionLevel: "M" }),
+    setupKey: new URL(res.totpURI).searchParams.get("secret") ?? undefined,
+    backupCodes: res.backupCodes,
+  };
+}
+
+/** Step 2: the first code from the app proves it's set up. Codes are on from now on, and other sign-ins end. */
+export async function finishStaffCodes(prev: StaffCodesState, form: FormData): Promise<StaffCodesState> {
+  const me = await requireUser("/staff-codes");
+  if (!isStaffAccount(me)) return { error: "Only Yabe staff accounts use sign-in codes." };
+  const code = String(form.get("code") ?? "").replace(/\s/g, "");
+  if (!(await allowAttempt(`staff-codes:user:${me.id}`, 5, 15 * 60))) return { ...prev, error: TOO_MANY };
+  try {
+    await auth.api.verifyTOTP({ body: { code }, headers: await headers() });
+  } catch (e) {
+    if (e instanceof APIError) return { ...prev, error: "That code didn't work. Check the app shows Yabe and use the newest code." };
+    throw e;
+  }
+  // Anyone else signed in to this account (a stolen session, an old laptop) is signed out.
+  // Turning codes on just gave this browser a fresh session, the newest one; every other goes.
+  await signOutOtherSessions(me.id);
+  await logStaffAction(me.id, "Turned on sign-in codes", { type: "member", id: me.id });
+  await emailAdmins(
+    db,
+    "Sign-in codes are on for a Yabe staff account",
+    `${me.name} (${me.email}) turned on sign-in codes. From now on that account needs a code from its authenticator app to sign in. If this wasn't you, email the other staff right away.`,
+    { href: "/admin", label: "Open the Staff page" },
+  );
+  flushEmailsSoon();
+  redirect("/admin");
 }
 
 export async function forgotPassword(_prev: FormState, form: FormData): Promise<FormState & { sent?: boolean }> {

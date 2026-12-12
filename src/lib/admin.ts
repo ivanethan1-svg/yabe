@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { db } from "@/db";
 import { bid, deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
@@ -10,10 +10,18 @@ import { recordPriceEvent } from "./price-data";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
 
 // Yabe staff are the accounts whose email is listed in ADMIN_EMAILS (comma
-// separated) and has been confirmed. Everyone else gets "not found" on /admin.
+// separated) and has been confirmed, and that sign in with a code from an
+// authenticator app as well as their password. A staff account without codes
+// set up can only reach /staff-codes to set them up. Everyone else gets "not found" on /admin.
 
-export function isAdmin(u: Pick<CurrentUser, "email" | "emailVerified"> | null) {
+/** Listed in ADMIN_EMAILS with a confirmed email: a staff account, whether or not sign-in codes are on yet. */
+export function isStaffAccount(u: Pick<CurrentUser, "email" | "emailVerified"> | null) {
   return Boolean(u && u.emailVerified && adminEmails().includes(u.email.toLowerCase()));
+}
+
+/** A staff account that signs in with a code too. Only these get staff powers. */
+export function isAdmin(u: Pick<CurrentUser, "email" | "emailVerified" | "twoFactorEnabled"> | null) {
+  return Boolean(u && isStaffAccount(u) && u.twoFactorEnabled);
 }
 
 export async function currentAdmin() {
@@ -23,6 +31,7 @@ export async function currentAdmin() {
 
 export async function requireAdmin(returnTo: string) {
   const me = await requireUser(returnTo);
+  if (isStaffAccount(me) && !me.twoFactorEnabled) redirect("/staff-codes");
   if (!isAdmin(me)) notFound();
   return me;
 }
@@ -289,6 +298,13 @@ export async function suspendMember(staffId: string, memberId: string) {
         and not exists (select 1 from ${deal} where ${deal.bidId} = ${bid.id})
         and ${bid.listingId} in (select ${listing.id} from ${listing} where ${listing.status} = 'open')`);
   });
+}
+
+/** Ends every session of this account except its newest (the browser that just turned on sign-in codes). */
+export async function signOutOtherSessions(userId: string) {
+  await db.execute(sql`
+    delete from ${session} where ${session.userId} = ${userId}
+      and ${session.id} <> (select s2.id from ${session} s2 where s2.user_id = ${userId} order by s2.created_at desc limit 1)`);
 }
 
 export async function unsuspendMember(memberId: string) {

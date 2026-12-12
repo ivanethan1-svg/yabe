@@ -3,7 +3,7 @@ import { Fraunces, Inter } from "next/font/google";
 import Link from "next/link";
 import { signOut } from "./actions";
 import { NavLinks } from "@/components/nav-links";
-import { isAdmin } from "@/lib/admin";
+import { isStaffAccount } from "@/lib/admin";
 import { getCurrentUser } from "@/lib/session";
 import "./globals.css";
 
@@ -33,7 +33,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
             <div className="account">
               {me ? (
                 <>
-                  {isAdmin(me) && <Link href="/admin" className="staff">Staff</Link>}
+                  {isStaffAccount(me) && <Link href="/admin" className="staff">Staff</Link>}
                   <span>{me.name}</span>
                   <form action={signOut}>
                     <button className="btn ghost">Sign out</button>
