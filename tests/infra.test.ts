@@ -49,7 +49,7 @@ describe("system check", () => {
     delete process.env.STRIPE_SECRET_KEY;
     const labels = (await systemCheck()).map((c) => c.label);
     expect(labels.slice(0, 5)).toEqual(["Daily job", "Emails", "Stripe messages", "Seller fees owed", "Mode"]);
-    expect(labels).toContain("Staff emails");
+    expect(labels).toContain("Owner emails");
     expect(labels).toContain("Photo storage");
   });
 });

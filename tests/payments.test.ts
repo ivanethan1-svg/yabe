@@ -1763,7 +1763,10 @@ describe("the Money report", () => {
     vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce(null);
     const { GET } = await import("@/app/admin/money/csv/route");
     expect((await GET(new Request("https://yabe.test/admin/money/csv"))).status).toBe(404);
-    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff" } as never);
+    // Support staff don't see the books; bookkeepers and owners do.
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff", staffRole: "support", twoFactorEnabled: true } as never);
+    expect((await GET(new Request("https://yabe.test/admin/money/csv"))).status).toBe(404);
+    vi.spyOn(admin, "currentAdmin").mockResolvedValueOnce({ id: "staff", staffRole: "books", twoFactorEnabled: true } as never);
     const res = await GET(new Request("https://yabe.test/admin/money/csv?kind=journal"));
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/text\/csv/);

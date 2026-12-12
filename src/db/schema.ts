@@ -831,3 +831,21 @@ export const listingView = pgTable(
   },
   (t) => [primaryKey({ columns: [t.listingId, t.viewerId] })],
 );
+
+/** Staff access levels. Owners do everything; support handles members and deals; books sees the Money page only. */
+export type StaffRole = "owner" | "support" | "books";
+
+/**
+ * People an owner invited to Yabe staff, by email. Someone becomes staff once an account
+ * with this email is confirmed and has sign-in codes on. Removing the row ends their access.
+ * The owners listed in ADMIN_EMAILS are not in this table and can't be removed in the app.
+ */
+export const staffMember = pgTable("staff_member", {
+  /** Lower case. */
+  email: text("email").primaryKey(),
+  role: text("role").$type<StaffRole>().notNull(),
+  invitedById: text("invited_by_id")
+    .notNull()
+    .references(() => user.id),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});

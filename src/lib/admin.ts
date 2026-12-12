@@ -4,35 +4,53 @@ import { alias } from "drizzle-orm/pg-core";
 import { notFound, redirect } from "next/navigation";
 import { db } from "@/db";
 import { bid, deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
-import { adminEmails, queueEmail } from "./email";
+import { queueEmail } from "./email";
 import { DealError } from "./deals";
 import { recordPriceEvent } from "./price-data";
 import { getCurrentUser, requireUser, type CurrentUser } from "./session";
+import { roleCan, staffHome, staffRoleOf, type StaffArea } from "./staff";
 
-// Yabe staff are the accounts whose email is listed in ADMIN_EMAILS (comma
-// separated) and has been confirmed, and that sign in with a code from an
-// authenticator app as well as their password. A staff account without codes
-// set up can only reach /staff-codes to set them up. Everyone else gets "not found" on /admin.
+// Yabe staff are the owners listed in ADMIN_EMAILS plus the people an owner invited on
+// the Team page (see staff.ts for the levels). Their email must be confirmed, and they sign
+// in with a code from an authenticator app as well as their password. A staff account
+// without codes set up can only reach /staff-codes to set them up. Everyone else gets "not found" on /admin.
 
-/** Listed in ADMIN_EMAILS with a confirmed email: a staff account, whether or not sign-in codes are on yet. */
-export function isStaffAccount(u: Pick<CurrentUser, "email" | "emailVerified"> | null) {
-  return Boolean(u && u.emailVerified && adminEmails().includes(u.email.toLowerCase()));
+type Staffish = Pick<CurrentUser, "staffRole" | "twoFactorEnabled"> | null;
+
+/** A staff account at any level, whether or not sign-in codes are on yet. */
+export function isStaffAccount(u: Pick<CurrentUser, "staffRole"> | null) {
+  return Boolean(u?.staffRole);
 }
 
-/** A staff account that signs in with a code too. Only these get staff powers. */
-export function isAdmin(u: Pick<CurrentUser, "email" | "emailVerified" | "twoFactorEnabled"> | null) {
-  return Boolean(u && isStaffAccount(u) && u.twoFactorEnabled);
+/** Staff with sign-in codes on whose level covers this area. Only these get staff powers. */
+export function staffCan(u: Staffish, area: StaffArea) {
+  return Boolean(u && u.twoFactorEnabled && roleCan(u.staffRole, area));
 }
 
+/** Staff who handle members and deals (owners and support). */
+export function isAdmin(u: Staffish) {
+  return staffCan(u, "support");
+}
+
+/** The signed-in staff member with sign-in codes on, at any level. */
 export async function currentAdmin() {
   const me = await getCurrentUser();
-  return isAdmin(me) ? me : null;
+  return me && me.staffRole && me.twoFactorEnabled ? me : null;
 }
 
-export async function requireAdmin(returnTo: string) {
+/**
+ * The signed-in staff member, if their level covers this area. Staff at another level are
+ * sent to their own start page; everyone else gets "not found".
+ */
+export async function requireAdmin(returnTo: string, area: StaffArea = "support") {
   const me = await requireUser(returnTo);
-  if (isStaffAccount(me) && !me.twoFactorEnabled) redirect("/staff-codes");
-  if (!isAdmin(me)) notFound();
+  if (!me.staffRole) notFound();
+  if (!me.twoFactorEnabled) redirect("/staff-codes");
+  if (!roleCan(me.staffRole, area)) {
+    const home = staffHome(me.staffRole);
+    if (returnTo.split("?")[0] === home) notFound();
+    redirect(home);
+  }
   return me;
 }
 
@@ -277,8 +295,8 @@ export async function suspendMember(staffId: string, memberId: string) {
   await db.transaction(async (tx) => {
     const [u] = await tx.select().from(user).where(eq(user.id, memberId)).for("update");
     if (!u) throw new DealError("Member not found.");
-    if (u.emailVerified && adminEmails().includes(u.email.toLowerCase())) {
-      throw new DealError("Staff accounts can't be suspended here. Remove them from ADMIN_EMAILS first.");
+    if (await staffRoleOf(u)) {
+      throw new DealError("Staff accounts can't be suspended here. An owner removes them from staff on the Team page first.");
     }
     const now = new Date();
     await tx.update(user).set({ suspendedAt: now, updatedAt: now }).where(eq(user.id, memberId));

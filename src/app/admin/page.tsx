@@ -18,7 +18,8 @@ const hours = (h: number) => (h < 1 ? "under an hour" : h < 48 ? `${Math.floor(h
 const age = (d: Date) => hours((Date.now() - d.getTime()) / 3_600_000);
 
 export default async function AdminPage() {
-  await requireAdmin("/admin");
+  const me = await requireAdmin("/admin");
+  const owner = me.staffRole === "owner";
   const [{ open, resolved }, attention, checks, moneyIssues, mod, rm] = await Promise.all([
     listDisputes(),
     needsAttention(),
@@ -55,7 +56,7 @@ export default async function AdminPage() {
           n={mod.waiting}
           detail={mod.oldestWaitingHours !== null ? `oldest ${hours(mod.oldestWaitingHours)} old` : "posts and members reported"}
         />
-        <Tile href="/admin/money" label="Money issues" n={moneyIssues} detail="from the daily Stripe check" />
+        {owner && <Tile href="/admin/money" label="Money issues" n={moneyIssues} detail="from the daily Stripe check" />}
         <Tile href="#system" label="System check" n={failing} detail={failing ? `${failing} of ${checks.length} need a look` : `all ${checks.length} fine`} />
       </div>
 
@@ -156,7 +157,7 @@ export default async function AdminPage() {
         {resolved.length === 0 ? <div className="empty">None yet.</div> : <Rows rows={resolved} />}
       </section>
 
-      {!stripeIsLive() && (
+      {owner && !stripeIsLive() && (
         <details className="danger">
           <summary>Test mode: start clean</summary>
           <div style={{ display: "grid", gap: 12, maxWidth: 640 }}>

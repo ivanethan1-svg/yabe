@@ -19,7 +19,7 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
   const sp = await searchParams;
   const one = (v: string | string[] | undefined) => (typeof v === "string" ? v : null);
   const range = parseRange(one(sp.from), one(sp.to));
-  await requireAdmin(`/admin/money?from=${range.from}&to=${range.to}`);
+  await requireAdmin(`/admin/money?from=${range.from}&to=${range.to}`, "money");
   const [r, now, activity] = await Promise.all([moneyReport(range), moneyNow(), recentStaffActions(30)]);
   const today = bookDay(new Date());
   const q = `from=${range.from}&to=${range.to}`;
