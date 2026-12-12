@@ -168,8 +168,9 @@ export default function TermsPage() {
         </li>
         <li>
           {PICKUP_ONLY_CATEGORIES.join(", ")} is local pickup only for now. Buyer and seller must be in the same area
-          and arrange a safe meeting place. The seller records the hand-over and the buyer confirms it. If the buyer neither confirms nor reports a problem
-          within {PICKUP_AUTO_CONFIRM_DAYS} days, the item counts as picked up.
+          and arrange a safe meeting place. The buyer gets a pickup code and gives it to the seller only once they have the item; the seller enters it to
+          record the hand-over. Without the code, the buyer must confirm the pickup themselves. If the buyer neither confirms nor reports a problem
+          within {PICKUP_AUTO_CONFIRM_DAYS} days, Yabe staff review the deal and decide who gets the money.
           Meet in public, and never share more personal information than you need to.
         </li>
       </ul>
@@ -178,7 +179,8 @@ export default function TermsPage() {
       <ul>
         <li>
           The buyer has {DISPUTE_WINDOW_DAYS} days after delivery to report a problem in the deal (for example, the item
-          is not as described, is damaged, or never arrived). The payment stays on hold while Yabe reviews it.
+          is not as described, is damaged, or never arrived). A report that the item is not as described or is damaged
+          needs a photo of the problem, sent in the deal chat. The payment stays on hold while Yabe reviews it.
         </li>
         <li>
           Yabe staff review the chat, photos, listing and tracking, and may ask either side for more information. We then

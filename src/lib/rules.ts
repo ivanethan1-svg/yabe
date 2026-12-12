@@ -130,7 +130,11 @@ export const PAY_WITHIN_HOURS = 48;
  */
 export const AUTO_REFUND_UNSHIPPED_BUSINESS_DAYS = 5;
 
-/** Days after the seller marks a local pickup handed over before it counts as picked up (Ethan, Dec 10). */
+/**
+ * Days the buyer has to confirm a local pickup the seller marked handed over WITHOUT the
+ * buyer's pickup code. After that Yabe staff decide: it no longer counts as picked up by
+ * itself (Ethan, Dec 12: a seller's word alone must not start the payout clock).
+ */
 export const PICKUP_AUTO_CONFIRM_DAYS = 3;
 
 /** Days in transit with no delivery before staff are asked to look into it (Ethan, Dec 10). */
@@ -222,3 +226,35 @@ export const ANTI_SNIPE_MINUTES = 10;
 export const PICK_WITHIN_HOURS = 48;
 /** Live bids (on posts still taking bids) a seller can have at once. */
 export const MAX_LIVE_BIDS_PER_SELLER = 10;
+
+/** Wrong pickup codes a seller may type on one deal per hour. */
+export const PICKUP_CODE_TRIES_PER_HOUR = 5;
+
+/**
+ * Whether a chat message looks like an attempt to pay or talk outside Yabe:
+ * a payment app, a phone number or an email address. Used to show a warning,
+ * never to block the message (people also swap sizes and model numbers).
+ */
+export function mentionsOffPlatform(text: string) {
+  const t = text.toLowerCase();
+  if (/\b(venmo|zelle|cash ?app|paypal|apple ?pay|google ?pay|western union|moneygram|wire transfer|gift ?cards?|crypto|bitcoin|whats ?app|telegram)\b/.test(t)) return true;
+  if (/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/.test(t)) return true;
+// A US phone number: 10 digits, with or without a leading 1 and the usual separators (a longer run, like tracking, isn't one).
+  if (/(?<!\d)(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/.test(t)) return true;
+  return false;
+}
+
+export const OFF_PLATFORM_WARNING =
+  "Reminder from Yabe: keep payment and contact here. A deal paid outside Yabe (Venmo, Zelle, Cash App and the like) " +
+  "has no protection, and nobody at Yabe will ever ask you to pay that way. Asking for it can get an account closed.";
+
+/** The two kinds of problem a buyer can report. "not_as_described" needs a photo in the chat first. */
+export const PROBLEM_KINDS = ["not_received", "not_as_described"] as const;
+export type ProblemKind = (typeof PROBLEM_KINDS)[number];
+export const isProblemKind = (v: string): v is ProblemKind => (PROBLEM_KINDS as readonly string[]).includes(v);
+
+/** How a staff case starts when a pickup was never confirmed (see escalateUnconfirmedPickups). */
+export const UNCONFIRMED_PICKUP_REASON = "Pickup not confirmed";
+
+/** Returns or chargebacks in 90 days at which staff get an email about a member. */
+export const REPEAT_TROUBLE_THRESHOLD = 2;

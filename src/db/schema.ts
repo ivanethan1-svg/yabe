@@ -53,6 +53,11 @@ export const user = pgTable("user", {
    * wait longer (NEW_SELLER_SALES in rules.ts), in case a card turns out to be stolen.
    */
   paidSales: integer("paid_sales").notNull().default(0),
+  /**
+   * How many returns or chargebacks (in 90 days) staff were last emailed about for this
+   * person, so the daily job tells them once per new incident (see alertRepeatTrouble).
+   */
+  troubleAlerted: integer("trouble_alerted").notNull().default(0),
   /** Sign-in asks for a code from an authenticator app too. Required for Yabe staff (see admin.ts). */
   twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
   createdAt: timestamp("created_at").notNull().defaultNow(),

@@ -5,12 +5,13 @@ import { settleEndedBidding } from "@/lib/bids";
 import { clearStalePending } from "@/lib/moderation";
 import { runDailyJobs } from "@/lib/payments";
 import { forgetOldAttempts } from "@/lib/rate-limit";
+import { alertRepeatTrouble } from "@/lib/returns";
 import { raiseSettingIssues, settingsCheck } from "@/lib/settings-check";
 import { emailNewIssues, payYabeShare, syncStripe } from "@/lib/stripe-sync";
 
 /**
  * The daily job: cancels deals not paid within 48 hours, refunds deals not
- * shipped within 5 business days, counts unconfirmed pickups as picked up,
+ * shipped within 5 business days, sends unconfirmed pickups to staff,
  * re-checks tracking (and flags lost packages), and pays sellers whose 3-day
  * problem window has passed. Then the money: sends Yabe's own share of the
  * Stripe balance to its bank (never what open deals hold), and checks the books
@@ -51,6 +52,8 @@ export async function GET(req: Request) {
   if ("failed" in bidding && bidding.failed.length > 0) {
     problems.push(`bidding: ${bidding.failed.length} post(s) failed (${bidding.failed.slice(0, 10).join(", ")})`);
   }
+  // Members who reached 2 returns or chargebacks in 90 days: staff hear about each once.
+  await step("repeat-trouble alert", () => alertRepeatTrouble());
   const bankPayout = await step("bank payout", () => payYabeShare());
   // Settings in Stripe, Shippo and Vercel that would quietly do the wrong thing if set wrong.
   const settings = await step("settings check", async () => {

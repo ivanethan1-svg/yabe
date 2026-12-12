@@ -27,6 +27,7 @@ import {
   reportProblem,
   reportReturnProblem,
   resolveDispute,
+  handOverWithCode,
   settleLostChargeback,
   skipDisputeWindow,
   skipReturnInspection,
@@ -44,6 +45,8 @@ import {
   confirmDeal,
   DealError,
   getDealForUser,
+  hasOpenChargeback,
+  OPEN_CHARGEBACK_BLOCK,
   sendMessage,
   undoConfirm,
 } from "@/lib/deals";
@@ -63,6 +66,7 @@ import {
   triageCase,
   warnCaseMember,
 } from "@/lib/moderation";
+import { isProblemKind } from "@/lib/rules";
 import { after } from "next/server";
 import { allowAttempt, clientIp, TOO_MANY } from "@/lib/rate-limit";
 import { requireUser, safeNext } from "@/lib/session";
@@ -262,6 +266,7 @@ export async function postListing(_prev: FormState, form: FormData): Promise<For
   if (!parsed.ok) {
     return { error: "Check the highlighted fields.", fieldErrors: parsed.errors, values: formValues(form) };
   }
+  if (await hasOpenChargeback(db, me.id)) return { error: OPEN_CHARGEBACK_BLOCK, values: formValues(form) };
   if (!(await allowAttempt(`listing:user:${me.id}`, 20, 24 * 60 * 60))) {
     return { error: "You've posted a lot of listings today. Try again tomorrow.", values: formValues(form) };
   }
@@ -507,7 +512,15 @@ export async function cancelLabelAction(_prev: FormState, form: FormData) {
   return dealStep(form, cancelYabeLabel);
 }
 
-export async function handOverAction(_prev: FormState, form: FormData) {
+/** Local pickup: the seller types the buyer's pickup code. */
+export async function handOverAction(_prev: FormState, form: FormData): Promise<FormState> {
+  const code = String(form.get("code") ?? "").trim();
+  if (!/^\d{4}$/.test(code)) return { error: "Enter the 4-digit code the buyer shows you." };
+  return dealStep(form, (dealId, userId) => handOverWithCode(dealId, userId, code));
+}
+
+/** Local pickup without the code: the buyer must confirm, or staff decide. */
+export async function handOverNoCodeAction(_prev: FormState, form: FormData) {
   return dealStep(form, markHandedOver);
 }
 
@@ -523,7 +536,9 @@ export async function reportProblemAction(_prev: FormState, form: FormData): Pro
   const reason = String(form.get("reason") ?? "").trim();
   if (reason.length < 10) return { error: "Tell us what's wrong in a sentence or two." };
   if (reason.length > 1000) return { error: "Keep it under 1,000 characters." };
-  return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason));
+  const kind = String(form.get("kind") ?? "");
+  if (!isProblemKind(kind)) return { error: "Choose what happened." };
+  return dealStep(form, (dealId, userId) => reportProblem(dealId, userId, reason, kind));
 }
 
 /** The seller says a return came back as they sent it: the buyer is refunded now. */

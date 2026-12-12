@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { buyLabelAction, counterAction, markShippedAction, reportProblemAction, reportReturnProblemAction, type FormState } from "@/app/actions";
+import { buyLabelAction, counterAction, handOverAction, handOverNoCodeAction, markShippedAction, reportProblemAction, reportReturnProblemAction, type FormState } from "@/app/actions";
 
 export function ShipForm({ dealId }: { dealId: string }) {
   const [state, run, pending] = useActionState<FormState, FormData>(markShippedAction, {});
@@ -29,10 +29,51 @@ export function ShipForm({ dealId }: { dealId: string }) {
   );
 }
 
+/**
+ * Local pickup: the seller types the 4-digit code the buyer shows them at the hand-over.
+ * `late` is after the seller already marked it handed over without a code.
+ */
+export function PickupCodeForm({ dealId, buyerName, late = false }: { dealId: string; buyerName: string; late?: boolean }) {
+  const [state, run, pending] = useActionState<FormState, FormData>(handOverAction, {});
+  const [noCode, runNoCode, pendingNoCode] = useActionState<FormState, FormData>(handOverNoCodeAction, {});
+  const [stuck, setStuck] = useState(false);
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <form action={run} style={{ display: "grid", gap: 10 }}>
+        <input type="hidden" name="dealId" value={dealId} />
+        <label>
+          {buyerName}&apos;s pickup code
+          <input name="code" required inputMode="numeric" pattern="\d{4}" maxLength={4} autoComplete="off" placeholder="4 digits" />
+        </label>
+        <button className="btn wide" disabled={pending}>{pending ? "Checking…" : "Confirm the hand-over"}</button>
+        <small className="who">
+          When you hand the item over, ask {buyerName} for the code on their deal page. It proves they got it, and starts your payout clock.
+        </small>
+        {state.error && <p className="alert" role="alert">{state.error}</p>}
+      </form>
+      {!late &&
+        (stuck ? (
+          <form action={runNoCode} style={{ display: "grid", gap: 8 }}>
+            <input type="hidden" name="dealId" value={dealId} />
+            <small className="who">
+              Without the code, {buyerName} has to confirm the pickup on their side. If they don&apos;t within 3 days, Yabe staff review the deal
+              before anyone is paid, so keep proof of the hand-over (a photo, your messages).
+            </small>
+            <button className="btn ghost wide" disabled={pendingNoCode}>{pendingNoCode ? "Saving…" : "I handed it over without the code"}</button>
+            {noCode.error && <p className="alert" role="alert">{noCode.error}</p>}
+          </form>
+        ) : (
+          <button type="button" className="linkish" onClick={() => setStuck(true)}>{buyerName} can&apos;t find their code</button>
+        ))}
+    </div>
+  );
+}
+
 /** The buyer reports a problem with the item, or (`isReturn`) the seller with a return that came back. */
 export function ProblemForm({ dealId, isReturn = false }: { dealId: string; isReturn?: boolean }) {
   const [open, setOpen] = useState(false);
   const [state, run, pending] = useActionState<FormState, FormData>(isReturn ? reportReturnProblemAction : reportProblemAction, {});
+  const [kind, setKind] = useState<"not_as_described" | "not_received">("not_as_described");
   if (!open) {
     return (
       <button className="btn ghost wide" onClick={() => setOpen(true)}>
@@ -43,6 +84,18 @@ export function ProblemForm({ dealId, isReturn = false }: { dealId: string; isRe
   return (
     <form action={run} style={{ display: "grid", gap: 10 }}>
       <input type="hidden" name="dealId" value={dealId} />
+      {!isReturn && (
+        <fieldset className="print-choice">
+          <label>
+            <input type="radio" name="kind" value="not_as_described" checked={kind === "not_as_described"} onChange={() => setKind("not_as_described")} />
+            <span>It&apos;s not as described, or it&apos;s damaged</span>
+          </label>
+          <label>
+            <input type="radio" name="kind" value="not_received" checked={kind === "not_received"} onChange={() => setKind("not_received")} />
+            <span>I didn&apos;t get it</span>
+          </label>
+        </fieldset>
+      )}
       <label>
         What&apos;s wrong?
         <textarea
@@ -57,7 +110,9 @@ export function ProblemForm({ dealId, isReturn = false }: { dealId: string; isRe
       <p className="who" style={{ margin: 0 }}>
         {isReturn
           ? "The buyer's refund waits while Yabe reviews it. Add photos of what came back (and the box and label) in the chat."
-          : "The money stays on hold while Yabe reviews the chat and photos. Add photos of the problem in the chat."}
+          : kind === "not_as_described"
+            ? "First send a photo of the problem in the chat (the photo button under the messages). Yabe can't take a report like this without one. The money stays on hold while Yabe reviews it."
+            : "The money stays on hold while Yabe reviews the chat, photos and tracking."}
       </p>
       <button className="btn wide" disabled={pending}>{pending ? "Sending…" : "Report the problem"}</button>
       <button type="button" className="btn ghost wide" onClick={() => setOpen(false)}>Never mind</button>
