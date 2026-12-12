@@ -1216,6 +1216,30 @@ describe("suspending a member", () => {
     await admin.unsuspendMember("maya");
     expect(await admin.suspendedEmail("maya@example.com")).toBe(false);
   });
+
+  it("holds a suspended seller's payout for staff instead of paying it", async () => {
+    process.env.ADMIN_EMAILS = "staff@yabe.test";
+    const admin = await import("@/lib/admin");
+    const { dealId } = await paidDeal();
+    await payments.markShipped(dealId, "jordan", "USPS", "9400111899223");
+    await payments.markDelivered(dealId);
+    await admin.suspendMember("staff", "jordan");
+    // The buyer's "it's as described" is saved, but nothing is sent.
+    await payments.confirmReceipt(dealId, "maya");
+    expect(called("transfers.create")).toHaveLength(0);
+    expect(await stage(dealId)).toBe("delivered");
+    // The daily job doesn't pay either, and tells staff once.
+    expect(await payments.releaseDuePayouts(later(4))).toEqual({ released: 0, failed: [] });
+    expect(await payments.releaseDuePayouts(later(5))).toEqual({ released: 0, failed: [] });
+    expect(called("transfers.create")).toHaveLength(0);
+    expect((await db.select().from(moneyIssue)).map((i) => i.key)).toEqual([`suspended-payout:${dealId}`]);
+    expect((await adminSubjects()).filter((s) => /suspended seller/.test(s))).toHaveLength(1);
+    // Staff unsuspend: the next run pays.
+    await admin.unsuspendMember("jordan");
+    expect(await payments.releaseDuePayouts(later(6))).toEqual({ released: 1, failed: [] });
+    expect(called("transfers.create")).toHaveLength(1);
+    delete process.env.ADMIN_EMAILS;
+  });
 });
 
 describe("shipping quotes", () => {

@@ -67,7 +67,9 @@ export async function placeBid(listingId: string, sellerId: string, cents: numbe
     const [{ lowest }] = await tx
       .select({ lowest: sql<number | null>`min(${bid.cents})` })
       .from(bid)
-      .where(eq(bid.listingId, l.id));
+      .innerJoin(user, eq(user.id, bid.sellerId))
+      // A suspended seller's bid must not hold the price down for everyone else.
+      .where(and(eq(bid.listingId, l.id), isNull(user.suspendedAt)));
     const [mine] = await tx.select().from(bid).where(and(eq(bid.listingId, l.id), eq(bid.sellerId, sellerId)));
     const [{ live }] = await tx
       .select({ live: sql<number>`count(*)::int` })

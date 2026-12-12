@@ -3,7 +3,7 @@ import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql }
 import { alias } from "drizzle-orm/pg-core";
 import { notFound } from "next/navigation";
 import { db } from "@/db";
-import { deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
+import { bid, deal, dispute, listing, message, moneyIssue, payment, reportCase, sellerCharge, session, shipment, user } from "@/db/schema";
 import { adminEmails, queueEmail } from "./email";
 import { DealError } from "./deals";
 import { recordPriceEvent } from "./price-data";
@@ -282,6 +282,12 @@ export async function suspendMember(staffId: string, memberId: string) {
     for (const l of closed) {
       await recordPriceEvent(tx, { listingId: l.id, kind: "listing_removed", cents: l.priceCents, reason: "member_suspended" });
     }
+    // Their bids on posts still taking bids come off too, so a banned account can't hold the price down.
+    // Bids a buyer already picked stay: a deal points at them.
+    await tx.execute(sql`
+      delete from ${bid} where ${bid.sellerId} = ${memberId}
+        and not exists (select 1 from ${deal} where ${deal.bidId} = ${bid.id})
+        and ${bid.listingId} in (select ${listing.id} from ${listing} where ${listing.status} = 'open')`);
   });
 }
 
