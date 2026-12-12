@@ -41,9 +41,12 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
   if (!visible && !mine && !isAdmin(me)) notFound();
   // Price data: which members (not the buyer, not staff) open a post, and how often.
   if (me && !mine && !isAdmin(me)) await recordListingView(l.id, me.id);
-  const savedZip = me
-    ? ((await db.select({ a: user.shipFrom }).from(user).where(eq(user.id, me.id)))[0]?.a?.zip ?? "")
-    : "";
+  const [meRow] = me
+    ? await db.select({ a: user.shipFrom, payouts: user.payoutsEnabled }).from(user).where(eq(user.id, me.id))
+    : [];
+  const savedZip = meRow?.a?.zip ?? "";
+  // Sellers set up payouts (Stripe checks their ID and bank) before they can bid.
+  const needsPayouts = Boolean(me) && !meRow?.payouts;
   const active = me && l.status !== "open" ? await activeDealForListing(l.id) : null;
   const myDeal = active && (active.buyerId === me?.id || active.sellerId === me?.id) ? active : null;
   const bidding = l.mode === "bids";
@@ -162,6 +165,14 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
                 </p>
               ) : maxNext < MIN_PRICE_CENTS ? (
                 <p className="who" style={{ margin: 0 }}>Bidding has reached the lowest price allowed.</p>
+              ) : needsPayouts ? (
+                <>
+                  <Link className="btn wide" href="/payouts">Set up payouts to bid</Link>
+                  <p className="who" style={{ margin: 0 }}>
+                    Sellers set up payouts before bidding, so buyers know every bid comes from a real seller. Stripe
+                    checks your ID and bank once, which takes a few minutes. Then come back to this post.
+                  </p>
+                </>
               ) : (
                 <>
                   <BidForm

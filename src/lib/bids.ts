@@ -62,7 +62,7 @@ export async function placeBid(listingId: string, sellerId: string, cents: numbe
     const [l] = await tx.select().from(listing).where(eq(listing.id, listingId)).for("update");
     if (!l) throw new DealError("Listing not found.");
     // Locking the seller's row stops two bids at once from both slipping under the live-bid cap.
-    await tx.select({ id: user.id }).from(user).where(eq(user.id, sellerId)).for("update");
+    const [me] = await tx.select({ payoutsReady: user.payoutsEnabled }).from(user).where(eq(user.id, sellerId)).for("update");
     const now = new Date();
     const [{ lowest }] = await tx
       .select({ lowest: sql<number | null>`min(${bid.cents})` })
@@ -94,7 +94,7 @@ export async function placeBid(listingId: string, sellerId: string, cents: numbe
         l,
         sellerId,
         cents,
-        { lowestCents, myBidCents: mine?.cents ?? null, liveBids: live, openDeals: open, maxOpenDeals: MAX_OPEN_DEALS_PER_SELLER },
+        { lowestCents, myBidCents: mine?.cents ?? null, liveBids: live, openDeals: open, maxOpenDeals: MAX_OPEN_DEALS_PER_SELLER, payoutsReady: me?.payoutsReady ?? false },
         now,
       ),
     );
