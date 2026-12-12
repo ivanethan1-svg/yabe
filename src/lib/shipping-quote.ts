@@ -1,4 +1,5 @@
 import { isHighValue, SHIPPING_CUSHION_RATE, SIGNATURE_FEE_CENTS, type Category } from "./rules";
+import type { Parcel } from "./label-rules";
 
 // Yabe's shipping quote, charged to the buyer at checkout. Yabe then buys the
 // real label. Normally the quote is the carrier's live rate plus a 5% cushion
@@ -20,6 +21,12 @@ export const PARCELS: Record<Exclude<Category, "Furniture">, { baseCents: number
   "Sports gear": { baseCents: 16_00, lb: 8, inches: [24, 14, 10] },
   Art: { baseCents: 28_00, lb: 10, inches: [36, 30, 6] },
 };
+
+/** The box and weight Yabe guesses for a category, which the buyer's shipping quote was based on. */
+export function defaultParcel(category: string): Parcel {
+  const p = PARCELS[category as keyof typeof PARCELS] ?? PARCELS.Electronics;
+  return { lb: p.lb, inches: [p.inches[0], p.inches[1], p.inches[2]] };
+}
 
 /**
  * Rough distance band from a ZIP code's first digit:

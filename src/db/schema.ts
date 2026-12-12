@@ -14,6 +14,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
+import type { LabelPrint, Parcel } from "../lib/label-rules";
 
 /** A US street address, as carriers need it for labels. */
 export type Address = {
@@ -43,6 +44,8 @@ export const user = pgTable("user", {
   payoutsEnabled: boolean("payouts_enabled").notNull().default(false),
   /** Where this person ships from as a seller. Saved the first time they buy a label. */
   shipFrom: jsonb("ship_from").$type<Address>(),
+  /** How this seller printed their last label (paper, label printer or QR code). Remembered for next time. */
+  labelPrint: text("label_print").$type<LabelPrint>(),
   /** Set by Yabe staff. A suspended account is signed out and can't sign in. */
   suspendedAt: timestamp("suspended_at"),
   /**
@@ -349,6 +352,12 @@ export const shipment = pgTable(
     isReturn: boolean("is_return").notNull().default(false),
     /** Latest carrier status, e.g. TRANSIT or DELIVERED. */
     trackingStatus: text("tracking_status"),
+    /** How the label was made: paper, label printer, or a USPS QR code shown at the counter. */
+    labelPrint: text("label_print").$type<LabelPrint>(),
+    /** The box and weight the label was bought for. */
+    parcel: jsonb("parcel").$type<Parcel>(),
+    /** When the seller was reminded that USPS hadn't scanned the package yet. */
+    noScanRemindedAt: timestamp("no_scan_reminded_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },

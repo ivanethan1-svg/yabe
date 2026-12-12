@@ -5,6 +5,7 @@ import {
   acceptCounterAction,
   acceptReturnAction,
   backOutAction,
+  cancelLabelAction,
   declineCounterAction,
   cancelUnshippedAction,
   confirmAction,
@@ -14,6 +15,7 @@ import {
   payAction,
   testDeliverAction,
   testReturnDeliveredAction,
+  testScanAction,
   testSkipReturnCheckAction,
   testSkipWindowAction,
   undoConfirmAction,
@@ -50,6 +52,8 @@ import { reconcileCheckouts } from "@/lib/payments";
 import { flushEmailsSoon } from "@/lib/email";
 import { shippoConfigured } from "@/lib/shippo";
 import { testToolsOn as testTools } from "@/lib/test-tools";
+import { isScanned, type LabelPrint, type Parcel } from "@/lib/label-rules";
+import { defaultParcel } from "@/lib/shipping-quote";
 import { and, eq, isNotNull } from "drizzle-orm";
 
 const shortDate = (d: Date) => d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
@@ -73,7 +77,7 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
   const [messages, ships, [seller], [paidRow], [times]] = await Promise.all([
     getMessages(d.id),
     db.select().from(shipment).where(eq(shipment.dealId, d.id)),
-    db.select({ shipFrom: user.shipFrom }).from(user).where(eq(user.id, d.sellerId)),
+    db.select({ shipFrom: user.shipFrom, labelPrint: user.labelPrint }).from(user).where(eq(user.id, d.sellerId)),
     db
       .select({ payoutCents: payment.payoutCents })
       .from(payment)
@@ -86,6 +90,10 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
     hasYabeLabel: Boolean(ship?.shippoTransactionId),
     trackingUrl: ship?.trackingUrl ?? null,
     savedFrom: d.role === "seller" ? (seller?.shipFrom ?? null) : null,
+    savedPrint: d.role === "seller" ? (seller?.labelPrint ?? null) : null,
+    label: ship?.shippoTransactionId
+      ? { print: ship.labelPrint ?? "label_printer", parcel: ship.parcel, scanned: isScanned(ship.trackingStatus) }
+      : null,
     returnLabel: back ? { carrier: back.carrier, trackingNumber: back.trackingNumber, trackingUrl: back.trackingUrl } : null,
     payoutCents: paidRow?.payoutCents ?? null,
     confirmedAt: times?.confirmedAt ?? null,
@@ -173,6 +181,9 @@ type Extras = {
   hasYabeLabel: boolean;
   trackingUrl: string | null;
   savedFrom: Address | null;
+  savedPrint: LabelPrint | null;
+  /** The seller's Yabe label to the buyer. Labels from before Dec 12 were all 4x6. */
+  label: { print: LabelPrint; parcel: Parcel | null; scanned: boolean } | null;
   returnLabel: { carrier: string; trackingNumber: string; trackingUrl: string | null } | null;
   /** What the seller was actually sent (lower after a partial refund). */
   payoutCents: number | null;
@@ -301,7 +312,13 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             {pickup ? (
               <ActionButton action={handOverAction} fields={fields} label="Mark handed over" confirmText="Confirm you handed the item to the buyer?" />
             ) : shippoConfigured() ? (
-              <LabelForm dealId={d.id} saved={x.savedFrom} signature={isHighValue(d.priceCents)} />
+              <LabelForm
+                dealId={d.id}
+                saved={x.savedFrom}
+                savedPrint={x.savedPrint}
+                box={defaultParcel(d.category)}
+                signature={isHighValue(d.priceCents)}
+              />
             ) : (
               <ShipForm dealId={d.id} />
             )}
@@ -341,11 +358,17 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
       if (d.role === "seller") {
         return stack(
           <>
-            {wait(status)}
-            {inTransit && x.hasYabeLabel && (
-              <a className="btn ghost wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
-                Print the label again
-              </a>
+            {inTransit && x.label && !x.label.scanned ? (
+              <LabelReady d={d} label={x.label} />
+            ) : (
+              <>
+                {wait(status)}
+                {inTransit && x.hasYabeLabel && (
+                  <a className="btn ghost wide" href={`/api/deals/${d.id}/label`} target="_blank" rel="noreferrer">
+                    Print the label again
+                  </a>
+                )}
+              </>
             )}
             {newSeller ? (
               <small className="who">
@@ -358,7 +381,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
                 You&apos;re paid when {d.buyerName} confirms it&apos;s as described, or automatically {until ? `after ${until}` : pickup ? "3 days after they confirm the pickup" : "3 days after delivery"} if no problem is reported.
               </small>
             )}
-            <TestTools d={d} />
+            <TestTools d={d} scanned={x.label?.scanned} />
           </>,
         );
       }
@@ -381,7 +404,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           )}
           {inTransit && !pickup && (
             <p className="note">
-              On its way: {d.carrier} tracking{" "}
+              {x.label && !x.label.scanned ? `${otherName} made the label. Waiting for USPS to scan it:` : "On its way:"} {d.carrier} tracking{" "}
               {x.trackingUrl ? <a href={x.trackingUrl} target="_blank" rel="noreferrer">{d.trackingNumber}</a> : d.trackingNumber}.
             </p>
           )}
@@ -397,7 +420,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             />
           )}
           {canReportProblem(f, "buyer").ok && <ProblemForm dealId={d.id} />}
-          <TestTools d={d} />
+          <TestTools d={d} scanned={x.label?.scanned} />
         </>,
       );
     }
@@ -491,12 +514,72 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
   }
 }
 
+/** The seller made the label and USPS hasn't scanned the package yet: what to do now. */
+function LabelReady({ d, label }: { d: DealView; label: NonNullable<Extras["label"]> }) {
+  const qr = label.print === "qr";
+  const by = d.paidAt ? shortDate(shipDeadline(d.paidAt)) : null;
+  const href = `/api/deals/${d.id}/label`;
+  return (
+    <>
+      <p className="note">
+        <b>Your label is ready.</b> {qr ? "Show the QR code at a Post Office" : "Print it and drop the box off"}
+        {by ? ` by ${by}` : ""}. You&apos;re done once USPS scans it.
+      </p>
+      <a className="btn wide" href={qr ? `${href}?qr=1` : href} target="_blank" rel="noreferrer">
+        {qr ? "Show the QR code" : "Print your label"}
+      </a>
+      <ol className="steps-howto">
+        {qr ? (
+          <>
+            <li>Pack the item in the box and tape it shut.</li>
+            <li>Take it to any Post Office counter. Show the QR code on your phone (or a screenshot of it).</li>
+            <li>They print the label and put it on for you.</li>
+          </>
+        ) : (
+          <>
+            <li>Pack the item in the box and tape it shut.</li>
+            <li>
+              {label.print === "paper" ? "Print on regular paper, cut out the label, and tape" : "Stick"} it flat on the biggest side.
+              Cover or remove any old labels or barcodes.
+            </li>
+            <li>
+              Drop it at a Post Office or a blue USPS box (if it fits), or{" "}
+              <a href="https://tools.usps.com/schedule-pickup-steps.htm" target="_blank" rel="noreferrer">book a free USPS pickup</a> from your door.
+            </li>
+          </>
+        )}
+      </ol>
+      {label.parcel && (
+        <small className="who">
+          This label is for a {label.parcel.inches.join(" × ")} in box up to {label.parcel.lb} lb. A bigger or heavier box can be charged extra by USPS.
+        </small>
+      )}
+      {qr && (
+        <a className="btn ghost wide" href={href} target="_blank" rel="noreferrer">I found a printer: print the label instead</a>
+      )}
+      <ActionButton
+        action={cancelLabelAction}
+        fields={{ dealId: d.id }}
+        className="btn ghost wide"
+        label="Wrong address or box? Cancel this label"
+        pendingLabel="Cancelling the label…"
+        confirmText="Cancel this label? Don't use it after this. You can make a new one right away, and the ship-by date stays the same."
+      />
+    </>
+  );
+}
+
 /** Shortcuts for trying the flow in test mode. Hidden unless YABE_TEST_TOOLS=true. */
-function TestTools({ d }: { d: DealView }) {
+function TestTools({ d, scanned }: { d: DealView; scanned?: boolean }) {
   if (!testTools()) return null;
   const fields = { dealId: d.id };
   return d.stage === "shipped" && !isPickupOnly(d.category) ? (
-    <ActionButton action={testDeliverAction} fields={fields} className="btn ghost wide" label="Test mode: carrier marks delivered" />
+    <>
+      {scanned === false && (
+        <ActionButton action={testScanAction} fields={fields} className="btn ghost wide" label="Test mode: USPS scans the package" />
+      )}
+      <ActionButton action={testDeliverAction} fields={fields} className="btn ghost wide" label="Test mode: carrier marks delivered" />
+    </>
   ) : d.stage === "delivered" ? (
     <ActionButton action={testSkipWindowAction} fields={fields} className="btn ghost wide" label={`Test mode: skip ahead ${isNewSeller(d.sellerPaidSales) ? NEW_SELLER_PAYOUT_DAYS : 3} days`} />
   ) : null;

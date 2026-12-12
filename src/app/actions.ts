@@ -14,6 +14,7 @@ import {
   acceptReturn,
   buyYabeLabel,
   cancelUnshipped,
+  cancelYabeLabel,
   confirmPickup,
   confirmReceipt,
   markDelivered,
@@ -30,6 +31,7 @@ import {
   skipReturnInspection,
   staffCancelDeal,
   startCheckout,
+  testScanPackage,
   type DisputeDecision,
   type Fault,
 } from "@/lib/payments";
@@ -45,6 +47,7 @@ import {
   undoConfirm,
 } from "@/lib/deals";
 import { closeListing, createListing } from "@/lib/listings";
+import { isLabelPrint, lengthPlusGirth, MAX_LENGTH_PLUS_GIRTH, MAX_PARCEL_INCHES, MAX_PARCEL_LB } from "@/lib/label-rules";
 import {
   aiScreeningOn,
   dismissCase,
@@ -341,11 +344,43 @@ const addressInput = z.object({
     .pipe(z.string().regex(/^\d{10}$/, "Enter a 10-digit phone number. The carrier needs it for the label.")),
 });
 
+const inches = z.coerce
+  .number({ error: "Enter the box size in inches." })
+  .positive("Enter the box size in inches.")
+  .max(MAX_PARCEL_INCHES, `USPS takes boxes up to ${MAX_PARCEL_INCHES} inches long.`)
+  .transform((n) => Math.ceil(n * 4) / 4); // to the quarter inch, rounded up
+const boxInput = z.object({
+  lb: z.coerce
+    .number({ error: "Enter the weight in pounds." })
+    .positive("Enter the weight in pounds.")
+    .max(MAX_PARCEL_LB, `USPS takes packages up to ${MAX_PARCEL_LB} lb.`)
+    .transform((n) => Math.ceil(n * 10) / 10),
+  length: inches,
+  width: inches,
+  height: inches,
+}).refine((b) => lengthPlusGirth([b.length, b.width, b.height]) <= MAX_LENGTH_PLUS_GIRTH, {
+  message: `That box is too big for USPS: the longest side plus twice the other two must be ${MAX_LENGTH_PLUS_GIRTH} inches or less.`,
+});
+
 export async function buyLabelAction(_prev: FormState, form: FormData): Promise<FormState> {
-  const parsed = addressInput.safeParse(Object.fromEntries(form.entries()));
+  const entries = Object.fromEntries(form.entries());
+  const parsed = addressInput.safeParse(entries);
   if (!parsed.success) return { error: parsed.error.issues[0].message, values: formValues(form) };
-  const result = await dealStep(form, (dealId, userId) => buyYabeLabel(dealId, userId, parsed.data));
+  const print = form.get("print");
+  if (!isLabelPrint(print)) return { error: "Choose how you'll print the label.", values: formValues(form) };
+  // The box fields only come in when the seller changed Yabe's guess.
+  let box: { lb: number; inches: [number, number, number] } | undefined;
+  if (form.get("boxChanged") === "1") {
+    const b = boxInput.safeParse(entries);
+    if (!b.success) return { error: b.error.issues[0].message, values: formValues(form) };
+    box = { lb: b.data.lb, inches: [b.data.length, b.data.width, b.data.height] as [number, number, number] };
+  }
+  const result = await dealStep(form, (dealId, userId) => buyYabeLabel(dealId, userId, parsed.data, { box, print }));
   return result.error ? { ...result, values: formValues(form) } : result;
+}
+
+export async function cancelLabelAction(_prev: FormState, form: FormData) {
+  return dealStep(form, cancelYabeLabel);
 }
 
 export async function handOverAction(_prev: FormState, form: FormData) {
@@ -385,6 +420,14 @@ export async function cancelUnshippedAction(_prev: FormState, form: FormData) {
 }
 
 /** Test-mode shortcuts so the whole flow can be tried without waiting on a carrier or 3 days. */
+
+export async function testScanAction(_prev: FormState, form: FormData) {
+  if (!testToolsOn()) return { error: "Test tools are off." };
+  return dealStep(form, async (dealId, userId) => {
+    if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
+    await testScanPackage(dealId);
+  });
+}
 
 export async function testDeliverAction(_prev: FormState, form: FormData) {
   if (!testToolsOn()) return { error: "Test tools are off." };
