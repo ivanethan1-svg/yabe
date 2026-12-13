@@ -5,13 +5,16 @@ import { getMember, requireAdmin } from "@/lib/admin";
 import { staffRoleOf } from "@/lib/staff";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
+import { memberHistory, TAGS, type Tag } from "@/lib/member-log";
 import { memberReportHistory } from "@/lib/moderation";
 import { CaseList } from "../../reports/case-list";
 import { StaffForm } from "../../staff-form";
 
 export const metadata = { title: "Staff: member" };
 
-const day = (d: Date) => d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const TZ = "America/Chicago";
+const day = (d: Date) => d.toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric" });
+const when = (d: Date) => d.toLocaleString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default async function StaffMemberPage({ params }: PageProps<"/admin/members/[id]">) {
   const { id } = await params;
@@ -19,14 +22,17 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   const m = await getMember(decodeURIComponent(id));
   if (!m) notFound();
   const u = m.user;
-  const reports = await memberReportHistory(u.id);
+  const [reports, history] = await Promise.all([memberReportHistory(u.id), memberHistory(u.id)]);
+  const counted = history.filter((h) => h.mark);
+  const marks = counted.length;
+  const tally = Object.fromEntries(TAGS.map((t) => [t, counted.filter((h) => h.tag === t).length])) as Record<Tag, number>;
   const staff = Boolean(await staffRoleOf(u));
   const owed = m.charges
     .filter((c) => !c.settledAt && !c.waivedAt)
     .reduce((sum, c) => sum + c.amountCents - c.collectedCents, 0);
   return (
     <>
-      <Link href="/admin" className="who">← Overview</Link>
+      <Link href="/admin/members" className="who">← Members</Link>
       <div className="head" style={{ marginTop: 8 }}>
         <div>
           <h1>{u.name}</h1>
@@ -45,6 +51,33 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
               Reports {u.name} filed: {reports.filed.total} ({reports.filed.upheld} upheld, {reports.filed.dismissed} dismissed)
             </p>
             <CaseList rows={reports.against} empty="None." />
+          </div>
+          <div id="history">
+            <h2 style={{ marginBottom: 12 }}>History</h2>
+            <p className="who" style={{ marginTop: 0 }}>
+              {marks === 0
+                ? "Nothing on record against them."
+                : `${marks} on record against them: ${TAGS.filter((t) => tally[t]).map((t) => `${tally[t]} ${t.toLowerCase()}${tally[t] === 1 ? "" : "s"}`).join(", ")}.`}{" "}
+              Newest first, Central time.
+            </p>
+            <div className="tblwrap">
+              <table className="ledger">
+                <tbody>
+                  {history.map((h, i) => (
+                    <tr key={i}>
+                      <td>
+                        <div className="who">
+                          {when(h.at)}
+                          {h.tag && <> <span className={h.mark ? "badge bad" : "badge"}>{h.tag}</span></>}
+                        </div>
+                        {h.href ? <Link href={h.href}>{h.text}</Link> : h.text}
+                        {h.note && <div className="who">{h.note}</div>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
           <div>
             <h2 style={{ marginBottom: 12 }}>Deals ({m.deals.length})</h2>
