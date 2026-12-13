@@ -3,6 +3,8 @@
  * from, and the math for the staff Price data page. See src/lib/price-data.ts.
  */
 
+import { median } from "./stats";
+
 export const PRICE_EVENT_KINDS = [
   "posted", // buyer posted a wanted listing at a price
   "accepted", // a seller accepted it at that price
@@ -102,12 +104,7 @@ export type PriceRow = {
   lowestBidCents: number | null;
 };
 
-export function median(xs: number[]): number | null {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return s.length % 2 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
-}
+export { median };
 
 const HOUR = 60 * 60 * 1000;
 
@@ -117,6 +114,8 @@ export type CategorySummary = {
   medianAskedCents: number | null;
   /** Share of posts that got at least one seller, 0 to 1. */
   acceptedShare: number | null;
+  /** Posts that got at least one seller (the count behind acceptedShare). */
+  accepted: number;
   medianHoursToAccept: number | null;
   /** Open posts nobody has accepted for UNTOUCHED_DAYS or more. */
   untouched: number;
@@ -140,6 +139,7 @@ export function summarize(rows: PriceRow[], now = new Date()): CategorySummary[]
       posts: rs.length,
       medianAskedCents: median(rs.map((r) => r.askedCents)),
       acceptedShare: rs.length ? accepted.length / rs.length : null,
+      accepted: accepted.length,
       medianHoursToAccept: median(accepted.map((r) => Math.round((r.firstAcceptAt!.getTime() - r.postedAt.getTime()) / HOUR))),
       untouched: rs.filter((r) => isUntouched(r, now)).length,
       avgViewers: rs.length ? rs.reduce((n, r) => n + r.viewers, 0) / rs.length : null,

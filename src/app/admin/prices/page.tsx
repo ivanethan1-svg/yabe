@@ -1,16 +1,16 @@
 import Link from "next/link";
 import { requireAdmin } from "@/lib/admin";
-import { formatMoney } from "@/lib/money";
+import { formatMoneyExact } from "@/lib/money";
 import { priceRows, reasonsSince } from "@/lib/price-data";
 import { isUntouched, reasonCounts, summarize, UNTOUCHED_DAYS } from "@/lib/price-data-rules";
+import { MIN_FOR_RATE, share } from "@/lib/stats";
 
 export const metadata = { title: "Staff: price data" };
 
 const PERIODS = [30, 90, 365] as const;
 const TZ = "America/Chicago";
 const day = (d: Date) => d.toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric" });
-const money = (c: number | null) => (c == null ? "–" : formatMoney(c));
-const pct = (x: number | null) => (x == null ? "–" : `${Math.round(x * 100)}%`);
+const money = (c: number | null) => (c == null ? "–" : formatMoneyExact(c));
 const hours = (h: number | null) => (h == null ? "–" : h < 48 ? `${h} h` : `${Math.round(h / 24)} days`);
 
 export default async function PricesPage({ searchParams }: PageProps<"/admin/prices">) {
@@ -46,7 +46,6 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
             Last {p} days
           </Link>
         ))}
-        <a className="btn ghost end" href={`/admin/prices/csv?days=${days}`}>Download spreadsheet (CSV)</a>
       </div>
 
       <div className="tiles">
@@ -57,7 +56,7 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
         </div>
         <div className="tile">
           <span className="lbl">Got a seller</span>
-          <span className="n">{pct(all?.acceptedShare ?? null)}</span>
+          <span className="n">{share(all?.accepted ?? 0, all?.posts ?? 0)}</span>
           <span className="d">median wait {hours(all?.medianHoursToAccept ?? null)}</span>
         </div>
         <div className="tile">
@@ -75,9 +74,10 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
       <section className="block">
         <div className="sec">
           <h2>By category</h2>
+          <a href={`/admin/prices/csv?days=${days}`}>Download every post as a spreadsheet (CSV) →</a>
         </div>
         <div className="tblwrap">
-          <table className="ledger">
+          <table className="ledger wide">
             <thead>
               <tr>
                 <th>Category</th>
@@ -102,7 +102,7 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
                   <td>{c.category}</td>
                   <td className="n">{c.posts}</td>
                   <td className="n">{money(c.medianAskedCents)}</td>
-                  <td className="n">{pct(c.acceptedShare)}</td>
+                  <td className="n">{share(c.accepted, c.posts)}</td>
                   <td className="n">{hours(c.medianHoursToAccept)}</td>
                   <td className="n">{c.avgViewers == null ? "–" : c.avgViewers.toFixed(1)}</td>
                   <td className="n">{c.counters}</td>
@@ -118,7 +118,10 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
         <p className="fine">
           Counted by when the post went up. &quot;Wait&quot; is the median time until the first seller accepted.
           &quot;Looked, per post&quot; counts signed-in members other than the buyer, once each. &quot;Sale vs. ask&quot; is
-          the median of sale price ÷ asked price: over 100% means sellers countered up and buyers paid it.
+          the median of sale price ÷ asked price: over 100% means sellers countered up and buyers paid it. On posts
+          that took bids the ask is the starting price, so those pull it under 100%. A sale that was refunded
+          doesn&apos;t count as sold. Under {MIN_FOR_RATE} posts, &quot;Got a seller&quot; shows the plain count instead
+          of a percentage, and recent posts may still get a seller.
         </p>
       </section>
 
@@ -146,7 +149,7 @@ export default async function PricesPage({ searchParams }: PageProps<"/admin/pri
           <h2>Open {UNTOUCHED_DAYS}+ days, no seller yet</h2>
         </div>
         <div className="tblwrap">
-          <table className="ledger">
+          <table className="ledger wide">
             <thead>
               <tr>
                 <th>Posted</th>

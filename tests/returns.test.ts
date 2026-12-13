@@ -1,32 +1,36 @@
 import { describe, expect, it } from "vitest";
-import { chargebackMoney, keptAtClose, rate, repeatOffenders, summarizeChargebacks, summarizeCosts, summarizeReturns } from "@/lib/returns";
+import { chargebackMoney, keptAtClose, repeatOffenders, summarizeChargebacks, summarizeCosts, summarizeReturns } from "@/lib/returns";
 
 const now = new Date("2026-12-12T12:00:00Z");
 const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000);
 
 describe("returns numbers", () => {
   it("counts deals paid in the window by how their problem ended", () => {
+    const d = (id: string, ago: number, outcome: "return" | "buyer" | "partial" | "seller" | "open" | null, fault: "buyer" | "seller" | "none" | null, finished = true, hoursToSettle: number | null = null) => ({
+      id, paidAt: daysAgo(ago), outcome, fault, finished, hoursToSettle,
+    });
     const deals = [
-      { id: "1", paidAt: daysAgo(1), outcome: null, fault: null },
-      { id: "2", paidAt: daysAgo(5), outcome: "return" as const, fault: "buyer" as const },
-      { id: "3", paidAt: daysAgo(10), outcome: "buyer" as const, fault: "seller" as const },
-      { id: "4", paidAt: daysAgo(12), outcome: "partial" as const, fault: null },
-      { id: "5", paidAt: daysAgo(20), outcome: "seller" as const, fault: null },
-      { id: "6", paidAt: daysAgo(25), outcome: "open" as const, fault: null },
-      { id: "7", paidAt: daysAgo(60), outcome: "buyer" as const, fault: "none" as const },
-      { id: "8", paidAt: daysAgo(120), outcome: "buyer" as const, fault: "none" as const },
+      d("1", 1, null, null, false), // still shipping
+      d("2", 5, "return", "buyer", true, 10),
+      d("3", 10, "buyer", "seller", true, 30),
+      d("4", 12, "partial", null, true, 20),
+      d("5", 20, "seller", null, true, 50),
+      d("6", 25, "open", null, false),
+      d("7", 60, "buyer", "none", true, 4),
+      d("8", 120, "buyer", "none", true, 4),
     ];
     expect(summarizeReturns(deals, 30, now)).toEqual({
-      days: 30, paid: 6, reported: 5, stillOpen: 1, sellerPaid: 1, partial: 1, refunded: 1, returned: 1, moneyBack: 3,
+      days: 30, paid: 6, finished: 4, inProgress: 2, reported: 5, stillOpen: 1, sellerPaid: 1, partial: 1, refunded: 1, returned: 1, moneyBack: 3,
       fault: { buyer: 1, seller: 1, none: 0, unset: 1 },
+      medianHoursToSettle: 25,
     });
     const r90 = summarizeReturns(deals, 90, now);
-    expect(r90).toMatchObject({ paid: 7, moneyBack: 4, fault: { buyer: 1, seller: 1, none: 1, unset: 1 } });
+    expect(r90).toMatchObject({ paid: 7, finished: 5, inProgress: 2, moneyBack: 4, medianHoursToSettle: 20, fault: { buyer: 1, seller: 1, none: 1, unset: 1 } });
   });
 
-  it("shows rates to one decimal, and a dash with nothing to divide by", () => {
-    expect(rate(1, 3)).toBe("33.3%");
-    expect(rate(0, 0)).toBe("–");
+  it("has no typical settle time before staff have settled anything", () => {
+    const deals = [{ id: "1", paidAt: daysAgo(2), outcome: "open" as const, fault: null, finished: false, hoursToSettle: null }];
+    expect(summarizeReturns(deals, 30, now).medianHoursToSettle).toBeNull();
   });
 
   it("adds up what refunds cost Yabe", () => {

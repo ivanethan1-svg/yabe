@@ -21,6 +21,11 @@ export function formatMoney(cents: number) {
   });
 }
 
+/** Always with cents ("$301.00"), for columns of figures where the decimal points must line up. */
+export function formatMoneyExact(cents: number) {
+  return (cents / 100 || 0).toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 /** Buyer protection: 3% of the item price + 50c. */
 export function buyerProtectionFee(priceCents: number) {
   return Math.round(priceCents * BUYER_PROTECTION_RATE) + BUYER_PROTECTION_FIXED_CENTS;
