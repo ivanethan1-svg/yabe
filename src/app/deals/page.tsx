@@ -34,8 +34,11 @@ export default async function DealsPage() {
       </div>
       {deals.length === 0 ? (
         <div className="empty">
-          No deals yet. <Link href="/">Browse the wanted board</Link> to accept an offer, or{" "}
-          <Link href="/post">post what you want</Link>.
+          <h2>No deals yet</h2>
+          <p>
+            Sell something a buyer is asking for, or <Link href="/post">post what you want</Link>.
+          </p>
+          <Link href="/" className="btn">Browse the wanted board</Link>
         </div>
       ) : (
         <div className="list">

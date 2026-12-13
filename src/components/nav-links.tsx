@@ -3,19 +3,20 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-const LINKS: { href: string; label: string; short?: string }[] = [
+// `member` links only make sense once signed in, so visitors don't see them.
+const LINKS: { href: string; label: string; short?: string; member?: boolean }[] = [
   { href: "/", label: "Wanted board" },
   { href: "/post", label: "Post what you want", short: "Post" },
-  { href: "/my-listings", label: "My listings" },
-  { href: "/deals", label: "Deals" },
-  { href: "/payouts", label: "Payouts" },
+  { href: "/my-listings", label: "My listings", member: true },
+  { href: "/deals", label: "Deals", member: true },
+  { href: "/payouts", label: "Payouts", member: true },
 ];
 
-export function NavLinks() {
+export function NavLinks({ signedIn }: { signedIn: boolean }) {
   const path = usePathname();
   return (
-    <nav className="nav" aria-label="Main">
-      {LINKS.map((l) => (
+    <nav className={signedIn ? "nav" : "nav few"} aria-label="Main">
+      {LINKS.filter((l) => signedIn || !l.member).map((l) => (
         <Link key={l.href} href={l.href} aria-current={(l.href === "/" ? path === "/" : path.startsWith(l.href)) ? "page" : undefined}>
           {l.short ? (
             <>

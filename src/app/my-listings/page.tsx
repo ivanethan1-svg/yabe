@@ -22,7 +22,9 @@ export default async function MyListingsPage() {
       </div>
       {listings.length === 0 ? (
         <div className="empty">
-          You have not posted anything yet. <Link href="/post">Tell sellers what you want.</Link>
+          <h2>You haven&apos;t posted anything yet</h2>
+          <p>Tell sellers what you want and what you&apos;ll pay.</p>
+          <Link href="/post" className="btn">Post what you want</Link>
         </div>
       ) : (
         <div className="grid">
@@ -38,11 +40,14 @@ export default async function MyListingsPage() {
                 <Link className="btn wide" href={`/listings/${l.id}`}>Open the chat</Link>
               )}
               {l.status === "open" && (
-                <form action={takeDownListing} style={{ width: "100%", display: "grid", gap: 6 }}>
-                  <input type="hidden" name="id" value={l.id} />
-                  <ChoiceSelect name="reason" prompt="Why take it down?" options={CLOSE_REASONS} />
-                  <button className="btn ghost wide">Take down</button>
-                </form>
+                <details className="more">
+                  <summary>Take down this listing</summary>
+                  <form action={takeDownListing}>
+                    <input type="hidden" name="id" value={l.id} />
+                    <ChoiceSelect name="reason" prompt="Why take it down?" options={CLOSE_REASONS} />
+                    <button className="btn ghost wide">Take down</button>
+                  </form>
+                </details>
               )}
             </ListingCard>
           ))}

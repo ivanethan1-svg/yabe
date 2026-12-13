@@ -15,7 +15,7 @@ export function PriceTag({ l }: { l: ListingView }) {
   if (l.mode !== "bids") return <div className="price">{formatMoney(l.priceCents)}</div>;
   return (
     <div className="price">
-      <small style={{ display: "block", fontSize: "0.45em", fontWeight: 600 }}>
+      <small>
         {l.lowestBidCents === null ? "Bids start at" : `Lowest of ${l.bidCount} bid${l.bidCount === 1 ? "" : "s"}`}
       </small>
       {formatMoney(l.lowestBidCents ?? l.priceCents)}

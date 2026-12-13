@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 import { postListing, type FormState } from "@/app/actions";
-import { BANNED_ITEMS, BIDDING_DAYS, CATEGORIES, CONDITIONS, PICK_WITHIN_HOURS } from "@/lib/rules";
+import { BIDDING_DAYS, CATEGORIES, CONDITIONS, PICK_WITHIN_HOURS } from "@/lib/rules";
 
 export function PostForm() {
   const [state, action, pending] = useActionState<FormState, FormData>(postListing, {});
@@ -94,10 +94,6 @@ export function PostForm() {
         <textarea name="details" rows={3} maxLength={500} placeholder="Colorway, flaws you can live with, must-haves" defaultValue={v.details} {...inv("details")} />
         {err("details")}
       </label>
-      <p className="who" style={{ margin: 0 }}>
-        Furniture is local pickup only for now. Over $500, sellers must send photos and delivery needs a signature.
-        Not allowed on Yabe: {BANNED_ITEMS.join(", ")}.
-      </p>
       <button className="btn accent" disabled={pending}>{pending ? "Posting…" : mode === "bids" ? "Post and start bidding" : "Post to the wanted board"}</button>
     </form>
   );
