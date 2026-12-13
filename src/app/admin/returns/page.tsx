@@ -94,7 +94,7 @@ export default async function ReturnsPage() {
           <h2>1. Returns and refunds</h2>
         </div>
         <div className="tblwrap">
-          <table className="ledger">
+          <table className="ledger figs">
             <thead>
               <tr>
                 <th>Deals paid in the last…</th>
@@ -139,7 +139,7 @@ export default async function ReturnsPage() {
         </div>
         <div className="two" style={{ gap: 16 }}>
           <div className="tblwrap">
-            <table className="ledger">
+            <table className="ledger figs">
               <thead>
                 <tr>
                   <th>Money back, by fault</th>
@@ -159,7 +159,7 @@ export default async function ReturnsPage() {
             </table>
           </div>
           <div className="tblwrap">
-            <table className="ledger">
+            <table className="ledger figs">
               <thead>
                 <tr>
                   <th>Full refunds and returns</th>
@@ -192,7 +192,7 @@ export default async function ReturnsPage() {
           {r.lostToDecide > 0 && <Link href="/admin#attention">{r.lostToDecide} lost after payout, waiting for a decision →</Link>}
         </div>
         <div className="tblwrap">
-          <table className="ledger">
+          <table className="ledger figs">
             <thead>
               <tr>
                 <th>Opened in the last…</th>

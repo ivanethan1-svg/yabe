@@ -31,7 +31,7 @@ export function ModerationNumbers({ n }: { n: Awaited<ReturnType<typeof moderati
         {n.ai.budgetUsd !== null && <> · ${n.ai.spentThisMonthUsd.toFixed(2)} of ${n.ai.budgetUsd.toFixed(2)} monthly budget used</>}
       </p>
       <div className="tblwrap">
-        <table className="ledger">
+        <table className="ledger figs">
           <thead>
             <tr>
               <th></th>

@@ -323,18 +323,17 @@ a.tile:hover { border-color: var(--ink); }
 .tblwrap { overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 .tblwrap .ledger th, .tblwrap .ledger td { padding: 9px 12px; }
 .tblwrap .ledger tr:last-child td { border-bottom: 0; }
-/* Figure columns stay as narrow as their figures and sit together on the right, so the eye doesn't cross the page to compare two numbers. */
-.tblwrap .ledger th.n, .tblwrap .ledger td.n { width: 1%; padding-left: 28px; }
+/* Summary tables (a label and a few figures): figure columns stay as narrow as their figures and sit together on the right, so the eye doesn't cross the page to compare two numbers. */
+.tblwrap .ledger.figs th.n, .tblwrap .ledger.figs td.n { width: 1%; padding-left: 28px; }
 /* Tables with many columns keep each row on one line and scroll sideways on a phone, instead of wrapping every cell into a tall, unreadable stack. */
 .ledger.wide { min-width: 680px; }
 .ledger.wide td { white-space: nowrap; }
 .tblwrap .ledger.wide th { vertical-align: bottom; }
 .tblwrap .ledger.wide th.n { white-space: normal; }
-.tblwrap .ledger.wide th.n, .tblwrap .ledger.wide td.n { padding-left: 14px; }
 .ledger.wide td.wrap { white-space: normal; min-width: 160px; }
 @media (max-width: 600px) {
-  .tblwrap .ledger th.n, .tblwrap .ledger td.n { padding-left: 14px; }
-  .tblwrap .ledger:not(.wide) td:first-child, .tblwrap .ledger:not(.wide) th:first-child { width: 58%; }
+  .tblwrap .ledger.figs th.n, .tblwrap .ledger.figs td.n { padding-left: 14px; }
+  .tblwrap .ledger.figs:not(.wide) td:first-child, .tblwrap .ledger.figs:not(.wide) th:first-child { width: 58%; }
   .ledger td.sub2 { padding-left: 20px; }
 }
 .ledger td.sub2 { color: var(--mute); padding-left: 26px; }

@@ -256,7 +256,7 @@ function Business({ cur, prev, showIncome }: { cur: BusinessPeriod; prev: Busine
   return (
     <>
       <div className="tblwrap">
-        <table className="ledger wide" style={{ minWidth: 500 }}>
+        <table className="ledger figs wide" style={{ minWidth: 500 }}>
           <thead>
             <tr>
               <th></th>
