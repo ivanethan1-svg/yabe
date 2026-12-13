@@ -265,7 +265,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
             fields={fields}
             choice={backOutChoice}
             label="Back out"
-            className="btn ghost wide"
+            className="btn quiet wide"
             confirmText="Back out of this deal? The listing goes back on the wanted board."
           />
         </>,
@@ -280,7 +280,7 @@ function DealActions({ d, otherName, x }: { d: DealView; otherName: string; x: E
           fields={fields}
           choice={backOutChoice}
           label="Back out"
-          className="btn ghost wide"
+          className="btn quiet wide"
           confirmText="Back out of this deal? Nothing has been charged, and the listing goes back on the wanted board."
         />
       );

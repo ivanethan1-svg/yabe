@@ -14,15 +14,30 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
     <>
       <div className="head">
         <div>
-          <p className="kicker">The wanted board</p>
           <h1>Wanted right now</h1>
           <p className="sub">
-            Buyers post what they want and the price they will pay. Got it? Accept the offer (or bid lower on posts
-            taking bids), chat with the buyer, and get paid when it arrives.
+            Buyers name the item and the price they&apos;ll pay. If you have it, say yes and get paid when it arrives.
           </p>
         </div>
         <Link href="/post" className="btn accent">Post what you want</Link>
       </div>
+
+      {!me && (
+        <ol className="how" aria-label="How Yabe works">
+          <li>
+            <b>A buyer names a price</b>
+            <span>They post what they want and what they&apos;ll pay for it.</span>
+          </li>
+          <li>
+            <b>A seller who has it says yes</b>
+            <span>The two chat, swap photos, and both confirm the deal.</span>
+          </li>
+          <li>
+            <b>Yabe holds the money</b>
+            <span>The buyer pays, the seller ships, and the seller is paid once it arrives.</span>
+          </li>
+        </ol>
+      )}
 
       <nav className="filters" aria-label="Categories">
         <Link className="chip" href="/" aria-current={!category}>All</Link>
@@ -35,8 +50,9 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
 
       {listings.length === 0 ? (
         <div className="empty">
-          No one is hunting for {category ? category.toLowerCase() : "anything"} yet.{" "}
-          <Link href="/post">Post the first wanted listing.</Link>
+          <h2>No one is hunting for {category ? category.toLowerCase() : "anything"} yet</h2>
+          <p>Be the first. Say what you want and what you&apos;ll pay.</p>
+          <Link href="/post" className="btn">Post what you want</Link>
         </div>
       ) : (
         <div className="grid">
@@ -48,7 +64,7 @@ export default async function BoardPage({ searchParams }: PageProps<"/">) {
                 <Link className="btn ghost wide" href={`/listings/${l.id}`}>In talks with a seller</Link>
               ) : (
                 <Link className="btn wide" href={`/listings/${l.id}`}>
-                  {l.mode === "bids" ? "Have it? Place a bid" : `Have it? ${formatMoney(l.priceCents)}`}
+                  {l.mode === "bids" ? "Place a bid" : `Sell yours for ${formatMoney(l.priceCents)}`}
                 </Link>
               )}
             </ListingCard>
