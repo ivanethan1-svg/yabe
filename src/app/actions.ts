@@ -19,12 +19,10 @@ import {
   cancelYabeLabel,
   confirmPickup,
   confirmReceipt,
-  markDelivered,
   markHandedOver,
   markShipped,
   payoutSetupLink,
   refreshPayoutStatus,
-  markReturnDelivered,
   reportProblem,
   reportReturnProblem,
   resolveDispute,
@@ -34,6 +32,7 @@ import {
   skipReturnInspection,
   staffCancelDeal,
   startCheckout,
+  testDeliverPackage,
   testScanPackage,
   type DisputeDecision,
   type Fault,
@@ -573,7 +572,7 @@ export async function testDeliverAction(_prev: FormState, form: FormData) {
   if (!testToolsOn()) return { error: "Test tools are off." };
   return dealStep(form, async (dealId, userId) => {
     if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
-    await markDelivered(dealId);
+    await testDeliverPackage(dealId);
   });
 }
 
@@ -581,7 +580,7 @@ export async function testReturnDeliveredAction(_prev: FormState, form: FormData
   if (!testToolsOn()) return { error: "Test tools are off." };
   return dealStep(form, async (dealId, userId) => {
     if (!(await getDealForUser(dealId, userId))) throw new DealError("Deal not found.");
-    await markReturnDelivered(dealId);
+    await testDeliverPackage(dealId, true);
   });
 }
 

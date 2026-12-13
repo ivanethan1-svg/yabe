@@ -354,6 +354,23 @@ export function currentStep(d: Pick<DealFacts, "stage" | "buyerConfirmed" | "sel
   }
 }
 
+/**
+ * How many steps a deal finished before it ended early (cancelled, being returned or
+ * refunded), so the tracker still shows how far it got.
+ */
+export function stepsReached(d: {
+  buyerConfirmed: boolean;
+  sellerConfirmed: boolean;
+  paidAt: Date | null;
+  shippedAt: Date | null;
+  deliveredAt: Date | null;
+}) {
+  if (d.deliveredAt) return 4;
+  if (d.shippedAt) return 3;
+  if (d.paidAt) return 2;
+  return d.buyerConfirmed && d.sellerConfirmed ? 2 : 1;
+}
+
 export const STAGE_LABEL: Record<DealStage, string> = {
   talking: "Chatting",
   confirmed: "Waiting for payment",

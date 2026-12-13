@@ -674,6 +674,18 @@ export async function testScanPackage(dealId: string) {
   await onCarrierStatus(s, "TRANSIT");
 }
 
+/** Test mode: the carrier delivers. Saves the status on Yabe's label too, as the real webhook would. */
+export async function testDeliverPackage(dealId: string, isReturn = false) {
+  const [s] = await db
+    .select()
+    .from(shipment)
+    .where(and(eq(shipment.dealId, dealId), eq(shipment.isReturn, isReturn), isNotNull(shipment.shippoTransactionId)))
+    .orderBy(desc(shipment.createdAt))
+    .limit(1);
+  if (s) await db.update(shipment).set({ trackingStatus: "DELIVERED", updatedAt: new Date() }).where(eq(shipment.id, s.id));
+  await (isReturn ? markReturnDelivered(dealId) : markDelivered(dealId));
+}
+
 /**
  * Local pickup, the normal way: the seller types the code the buyer gave them at the
  * hand-over. That proves the buyer was there, so it counts as picked up at once and the

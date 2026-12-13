@@ -9,6 +9,7 @@ import {
   canUndoConfirm,
   completesConfirm,
   currentStep,
+  stepsReached,
   stepsFor,
   type DealFacts,
 } from "@/lib/deal-rules";
@@ -77,6 +78,11 @@ describe("deal rules", () => {
     expect(currentStep({ ...talking, sellerConfirmed: true })).toBe(1);
     expect(currentStep({ ...talking, stage: "confirmed" })).toBe(2);
     expect(currentStep({ ...talking, stage: "cancelled" })).toBe(-1);
+    const ended = { buyerConfirmed: true, sellerConfirmed: true, paidAt: null, shippedAt: null, deliveredAt: null };
+    expect(stepsReached({ ...ended, sellerConfirmed: false })).toBe(1);
+    expect(stepsReached(ended)).toBe(2);
+    expect(stepsReached({ ...ended, paidAt: new Date(), shippedAt: new Date() })).toBe(3);
+    expect(stepsReached({ ...ended, paidAt: new Date(), shippedAt: new Date(), deliveredAt: new Date() })).toBe(4);
   });
 });
 
