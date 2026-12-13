@@ -4,14 +4,15 @@ import { StaffForm } from "@/app/admin/staff-form";
 import { requireAdmin } from "@/lib/admin";
 import { recentStaffActions } from "@/lib/audit";
 import { addDays, bookDay } from "@/lib/books";
-import { formatMoney } from "@/lib/money";
+import { formatMoneyExact } from "@/lib/money";
 import { accountNo, moneyNow, moneyReport, parseRange } from "@/lib/money-report";
 
 export const metadata = { title: "Staff: money" };
 
-const m = (cents: number) => (cents < 0 ? `−${formatMoney(-cents)}` : formatMoney(cents));
+// Always with cents, so every column of figures lines up on the decimal point.
+const m = (cents: number) => (cents < 0 ? `−${formatMoneyExact(-cents)}` : formatMoneyExact(cents));
 /** An amount taken away in the money flow. */
-const less = (cents: number) => (cents === 0 ? formatMoney(0) : `− ${m(cents)}`);
+const less = (cents: number) => (cents === 0 ? formatMoneyExact(0) : `− ${m(cents)}`);
 const when = (d: Date) =>
   d.toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -197,7 +198,7 @@ export default async function MoneyPage({ searchParams }: PageProps<"/admin/mone
         {preset("Yesterday", addDays(today, -1), addDays(today, -1))}
         {preset("Today so far", today, today)}
         {preset("Last 7 days", addDays(today, -7), addDays(today, -1))}
-        {preset("This month", monthStart, today)}
+        {preset("This month so far", monthStart, today)}
       </div>
       <form action="/admin/money" className="f" style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "end", marginBottom: 20 }}>
         <label>

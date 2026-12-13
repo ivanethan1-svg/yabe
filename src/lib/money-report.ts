@@ -108,7 +108,8 @@ export async function moneyReport(range: Range) {
   const [labels] = await db
     .select({ cents: sql<number>`coalesce(sum(${shipment.labelCostCents}), 0)::int`, n: sql<number>`count(*)::int` })
     .from(shipment)
-    .where(and(gte(shipment.createdAt, dayStart(range.from)), lt(shipment.createdAt, dayStart(addDays(range.to, 1)))));
+    // Only labels Yabe bought: a seller's own tracking number is a shipment too, but costs Yabe nothing.
+    .where(and(gte(shipment.createdAt, dayStart(range.from)), lt(shipment.createdAt, dayStart(addDays(range.to, 1))), sql`${shipment.shippoTransactionId} is not null`));
 
   // Sales tax collected (minus refunded) by state.
   const dealIds = [...new Set(entries.map((e) => e.dealId).filter((x): x is string => Boolean(x)))];

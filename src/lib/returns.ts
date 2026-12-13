@@ -7,6 +7,7 @@ import { ACCOUNTS, INCOME_ACCOUNTS, netOf } from "./books";
 import { cardFeeEstimate } from "./money";
 import { emailAdmins } from "./email";
 import { CLAWBACK_REASON, REPEAT_TROUBLE_THRESHOLD } from "./rules";
+import { median } from "./stats";
 
 // The staff "Returns & chargebacks" numbers. Every figure comes from a record
 // Yabe already keeps (deals, problem reports, labels, payments, the books), so
@@ -34,11 +35,23 @@ export type PaidDeal = {
   /** Null when nobody reported a problem. */
   outcome: Outcome | null;
   fault: Fault | null;
+  /**
+   * The deal's result is known: the seller was paid, or the buyer got money back. Deals still on
+   * their way (or inside the 3 days a buyer has to report a problem) can still go wrong, so
+   * rates leave them out instead of counting them as fine.
+   */
+  finished: boolean;
+  /** Hours from the buyer's report to staff's decision. Null with no report or none decided yet. */
+  hoursToSettle: number | null;
 };
 
 export type ReturnSummary = {
   days: number;
   paid: number;
+  /** Paid deals whose result is known. Every rate is out of these. */
+  finished: number;
+  /** paid − finished: still shipping, or still inside the buyer's window to report. */
+  inProgress: number;
   reported: number;
   stillOpen: number;
   sellerPaid: number;
@@ -48,6 +61,8 @@ export type ReturnSummary = {
   /** partial + refunded + returned: the buyer got money back after a problem. */
   moneyBack: number;
   fault: Record<Fault | "unset", number>;
+  /** Median hours staff took to settle the reports they've decided. Null with none decided. */
+  medianHoursToSettle: number | null;
 };
 
 /** Problems on deals paid in the last `days` days, counted by how they ended. */
@@ -56,6 +71,8 @@ export function summarizeReturns(deals: PaidDeal[], days: number, now: Date): Re
   const s: ReturnSummary = {
     days,
     paid: 0,
+    finished: 0,
+    inProgress: 0,
     reported: 0,
     stillOpen: 0,
     sellerPaid: 0,
@@ -64,12 +81,17 @@ export function summarizeReturns(deals: PaidDeal[], days: number, now: Date): Re
     returned: 0,
     moneyBack: 0,
     fault: { buyer: 0, seller: 0, none: 0, unset: 0 },
+    medianHoursToSettle: null,
   };
+  const settleHours: number[] = [];
   for (const d of deals) {
     if (d.paidAt.getTime() < since) continue;
     s.paid++;
+    if (d.finished) s.finished++;
+    else s.inProgress++;
     if (!d.outcome) continue;
     s.reported++;
+    if (d.hoursToSettle !== null) settleHours.push(d.hoursToSettle);
     if (d.outcome === "open") s.stillOpen++;
     else if (d.outcome === "seller") s.sellerPaid++;
     else {
@@ -80,12 +102,8 @@ export function summarizeReturns(deals: PaidDeal[], days: number, now: Date): Re
       s.fault[d.fault ?? "unset"]++;
     }
   }
+  s.medianHoursToSettle = median(settleHours);
   return s;
-}
-
-/** "5.0%", or a dash when there's nothing to divide by. */
-export function rate(part: number, whole: number) {
-  return whole === 0 ? "–" : `${((part / whole) * 100).toFixed(1)}%`;
 }
 
 /** What one refunded deal did to Yabe's money. */
@@ -240,7 +258,7 @@ export async function returnMetrics(now = new Date()) {
   const paidIds = paid.map((d) => d.id);
   const reports = paidIds.length
     ? await db
-        .select({ dealId: dispute.dealId, createdAt: dispute.createdAt, status: dispute.status, decision: dispute.decision, fault: dispute.fault })
+        .select({ dealId: dispute.dealId, createdAt: dispute.createdAt, resolvedAt: dispute.resolvedAt, status: dispute.status, decision: dispute.decision, fault: dispute.fault })
         .from(dispute)
         .where(inArray(dispute.dealId, paidIds))
     : [];
@@ -248,7 +266,15 @@ export async function returnMetrics(now = new Date()) {
   const paidDeals: PaidDeal[] = paid.map((d) => {
     const r = last.get(d.id);
     const outcome: Outcome | null = !r ? null : r.status === "open" ? "open" : ((r.decision as Outcome | null) ?? "open");
-    return { id: d.id, paidAt: d.paidAt!, outcome, fault: (r?.fault as Fault | null) ?? null };
+    const moneyBack = outcome === "partial" || outcome === "buyer" || outcome === "return";
+    return {
+      id: d.id,
+      paidAt: d.paidAt!,
+      outcome,
+      fault: (r?.fault as Fault | null) ?? null,
+      finished: d.stage === "completed" || d.stage === "refunded" || moneyBack,
+      hoursToSettle: r?.resolvedAt ? Math.max(0, Math.round((r.resolvedAt.getTime() - r.createdAt.getTime()) / 3_600_000)) : null,
+    };
   });
 
   // 2. What the refunded and returned deals cost Yabe (full refunds only: a partial refund comes out of the seller's payout).

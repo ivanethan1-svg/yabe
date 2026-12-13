@@ -121,7 +121,7 @@ describe("price rows and summary", () => {
     expect(rows.find((r) => r.listingId === other)).toMatchObject({ soldCents: null, deals: 0, brand: null });
 
     const [s] = summarize(rows);
-    expect(s).toMatchObject({ category: "Sneakers", posts: 2, sold: 1, medianSoldCents: 110_00, medianSoldVsAsked: 1.1, acceptedShare: 0.5, counters: 1 });
+    expect(s).toMatchObject({ category: "Sneakers", posts: 2, sold: 1, medianSoldCents: 110_00, medianSoldVsAsked: 1.1, acceptedShare: 0.5, accepted: 1, counters: 1 });
   });
 });
 

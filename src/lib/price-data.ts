@@ -39,7 +39,7 @@ export async function recordListingView(listingId: string, viewerId: string) {
 
 /**
  * Every wanted post since `since` with what happened to it, newest first: views,
- * deals, counters, the sale (the deal that was paid for), and the reasons picked.
+ * deals, counters, the sale (the deal that was paid for and not refunded), and the reasons picked.
  */
 export async function priceRows(since: Date): Promise<PriceRow[]> {
   // Spelled out in full: inside a subquery Drizzle writes a bare "id", which would mean the deal's id.
@@ -60,9 +60,9 @@ export async function priceRows(since: Date): Promise<PriceRow[]> {
       deals: sql<number>`(select count(*)::int from deal d where d.listing_id = ${L})`,
       firstAcceptAt: sql<string | null>`(select min(d.created_at) from deal d where d.listing_id = ${L})`,
       counters: sql<number>`(select count(*)::int from price_event e where e.listing_id = ${L} and e.kind = 'countered')`,
-      soldCents: sql<number | null>`(select d.price_cents from deal d where d.listing_id = ${L} and d.paid_at is not null order by d.paid_at desc limit 1)`,
-      shippingCents: sql<number | null>`(select d.shipping_cents from deal d where d.listing_id = ${L} and d.paid_at is not null order by d.paid_at desc limit 1)`,
-      paidAt: sql<string | null>`(select d.paid_at from deal d where d.listing_id = ${L} and d.paid_at is not null order by d.paid_at desc limit 1)`,
+      soldCents: sql<number | null>`(select d.price_cents from deal d where d.listing_id = ${L} and d.paid_at is not null and d.stage <> 'refunded' order by d.paid_at desc limit 1)`,
+      shippingCents: sql<number | null>`(select d.shipping_cents from deal d where d.listing_id = ${L} and d.paid_at is not null and d.stage <> 'refunded' order by d.paid_at desc limit 1)`,
+      paidAt: sql<string | null>`(select d.paid_at from deal d where d.listing_id = ${L} and d.paid_at is not null and d.stage <> 'refunded' order by d.paid_at desc limit 1)`,
       outcome: sql<string | null>`(select d.stage::text from deal d where d.listing_id = ${L} order by d.created_at desc limit 1)`,
       closeReason: sql<string | null>`(select e.reason from price_event e where e.listing_id = ${L} and e.kind in ('listing_closed', 'listing_removed') order by e.created_at desc limit 1)`,
       mode: listing.mode,
