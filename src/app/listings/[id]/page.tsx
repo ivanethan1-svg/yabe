@@ -83,7 +83,7 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
           </div>
 
           {bidding && bs && (
-            <div className="panel" style={{ display: "grid", gap: 8 }}>
+            <div className="inset">
               <b>
                 {bs.phase === "bidding" && l.biddingEndsAt
                   ? `Taking bids · ends in ${timeLeft(l.biddingEndsAt)}`
@@ -102,7 +102,7 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
               {mine && bids.length > 0 && (
                 <div style={{ display: "grid", gap: 10 }}>
                   {bids.map((b) => (
-                    <div key={b.id} style={{ display: "grid", gap: 4, borderTop: "1px solid currentColor", paddingTop: 8 }}>
+                    <div key={b.id} className="bidrow">
                       <span>
                         <b>{formatMoney(b.cents)}</b> from <Link href={`/sellers/${b.sellerId}`}>{b.sellerName}</Link> ·{" "}
                         {b.sellerSales === 0 ? "new seller" : `${b.sellerSales} sale${b.sellerSales === 1 ? "" : "s"} on Yabe`}
@@ -224,7 +224,7 @@ export default async function ListingPage({ params, searchParams }: PageProps<"/
           )}
 
           {isAdmin(me) && !mine && (
-            <div className="panel" style={{ display: "grid", gap: 8 }}>
+            <div className="inset">
               <b>Staff</b>
               <Link href={`/admin/members/${l.buyerId}`} className="who">See {l.buyerName}&apos;s account</Link>
               {l.status === "open" && (

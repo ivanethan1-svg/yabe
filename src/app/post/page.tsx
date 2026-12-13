@@ -1,4 +1,5 @@
 import { BUYER_PROTECTION_LABEL } from "@/lib/money";
+import { BANNED_ITEMS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
 import { PostForm } from "./post-form";
 
@@ -17,7 +18,23 @@ export default async function PostPage() {
           </p>
         </div>
       </div>
-      <PostForm />
+      <div className="withside">
+        <PostForm />
+        <aside className="side">
+          <h2>What happens next</h2>
+          <ol className="steps-howto">
+            <li>Your post goes on the wanted board for sellers to see.</li>
+            <li>A seller who has it accepts (or bids), and a chat opens to swap photos.</li>
+            <li>When you both confirm, you pay. Yabe holds the money until the item reaches you.</li>
+          </ol>
+          <h2>Good to know</h2>
+          <ul>
+            <li>Furniture is local pickup only for now.</li>
+            <li>Over $500, sellers must send photos first and delivery needs a signature.</li>
+            <li>Not allowed on Yabe: {BANNED_ITEMS.join(", ")}.</li>
+          </ul>
+        </aside>
+      </div>
     </>
   );
 }
