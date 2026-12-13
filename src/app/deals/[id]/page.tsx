@@ -27,6 +27,7 @@ import {
   canConfirm,
   canReportProblem,
   currentStep,
+  stepsReached,
   autoRefundDeadline,
   disputeDeadline,
   isNewSeller,
@@ -155,10 +156,12 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
 
 function Steps({ d }: { d: DealView }) {
   const now = currentStep(d);
+  // A deal that ended early keeps the ticks for the steps it finished.
+  const reached = now === -1 ? stepsReached(d) : now;
   return (
     <ol className="steps">
       {stepsFor(d.priceCents, d.category, d.sellerPaidSales).map((s, i) => {
-        const done = i < now;
+        const done = i < reached;
         const extra =
           i === 1 && d.stage === "talking"
             ? ` · buyer ${d.buyerConfirmed ? "✓" : "waiting"}, seller ${d.sellerConfirmed ? "✓" : "waiting"}`
@@ -642,7 +645,17 @@ function Summary({ d }: { d: DealView }) {
       <div className="sum">
         <span>Agreed price</span><span>{formatMoney(d.priceCents)}</span>
         <span>Yabe fee ({SELLER_FEE_LABEL})</span><span>−{formatMoney(sellerFee(d.priceCents))}</span>
-        <span className="t">You get</span><span className="t">{formatMoney(sellerPayout(d.priceCents))}</span>
+        {d.stage === "refunded" || d.stage === "cancelled" ? (
+          <>
+            <span className="t">You get</span>
+            <span className="t">{formatMoney(0)} ({d.stage === "refunded" ? "refunded to the buyer" : "deal cancelled"})</span>
+          </>
+        ) : (
+          <>
+            <span className="t">{d.stage === "returning" ? "On hold during the return" : "You get"}</span>
+            <span className="t">{formatMoney(sellerPayout(d.priceCents))}</span>
+          </>
+        )}
       </div>
       <p className="who" style={{ margin: 0 }}>
         {pickup
