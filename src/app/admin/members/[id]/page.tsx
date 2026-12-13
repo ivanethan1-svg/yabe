@@ -5,7 +5,7 @@ import { getMember, requireAdmin } from "@/lib/admin";
 import { staffRoleOf } from "@/lib/staff";
 import { STAGE_LABEL } from "@/lib/deal-rules";
 import { formatMoney } from "@/lib/money";
-import { memberHistory } from "@/lib/member-log";
+import { memberHistory, TAGS, type Tag } from "@/lib/member-log";
 import { memberReportHistory } from "@/lib/moderation";
 import { CaseList } from "../../reports/case-list";
 import { StaffForm } from "../../staff-form";
@@ -23,7 +23,9 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
   if (!m) notFound();
   const u = m.user;
   const [reports, history] = await Promise.all([memberReportHistory(u.id), memberHistory(u.id)]);
-  const marks = history.filter((h) => h.tone === "mark").length;
+  const counted = history.filter((h) => h.mark);
+  const marks = counted.length;
+  const tally = Object.fromEntries(TAGS.map((t) => [t, counted.filter((h) => h.tag === t).length])) as Record<Tag, number>;
   const staff = Boolean(await staffRoleOf(u));
   const owed = m.charges
     .filter((c) => !c.settledAt && !c.waivedAt)
@@ -51,19 +53,23 @@ export default async function StaffMemberPage({ params }: PageProps<"/admin/memb
             <CaseList rows={reports.against} empty="None." />
           </div>
           <div id="history">
-            <h2 style={{ marginBottom: 12 }}>History ({history.length})</h2>
+            <h2 style={{ marginBottom: 12 }}>History</h2>
             <p className="who" style={{ marginTop: 0 }}>
-              Refunds, chargebacks, reports and everything staff did to this account, newest first. Times are Central.
-              {marks === 0 && " Nothing is marked against them."}
+              {marks === 0
+                ? "Nothing on record against them."
+                : `${marks} on record against them: ${TAGS.filter((t) => tally[t]).map((t) => `${tally[t]} ${t.toLowerCase()}${tally[t] === 1 ? "" : "s"}`).join(", ")}.`}{" "}
+              Newest first, Central time.
             </p>
             <div className="tblwrap">
               <table className="ledger">
                 <tbody>
                   {history.map((h, i) => (
                     <tr key={i}>
-                      <td style={{ whiteSpace: "nowrap" }} className="who">{when(h.at)}</td>
                       <td>
-                        {h.tone === "mark" && <><span className="badge bad">mark</span> </>}
+                        <div className="who">
+                          {when(h.at)}
+                          {h.tag && <> <span className={h.mark ? "badge bad" : "badge"}>{h.tag}</span></>}
+                        </div>
                         {h.href ? <Link href={h.href}>{h.text}</Link> : h.text}
                         {h.note && <div className="who">{h.note}</div>}
                       </td>

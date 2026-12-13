@@ -27,7 +27,8 @@ export type Mark = (typeof MARKS)[number];
 
 /**
  * One row per mark against a member: who, what, when, and the deal or report case it
- * belongs to. A deal with two refunds (a partial, then the rest) counts once.
+ * belongs to. A deal with two refunds (a partial, then the rest) counts once. A report
+ * that staff (or the AI checker) dismissed is not a mark: anyone can be reported for nothing.
  */
 function marksSql(): SQL {
   return sql`
@@ -54,7 +55,7 @@ function marksSql(): SQL {
       where ds.status = 'resolved' and ds.decision = 'seller' and ds.opened_by_id = d.buyer_id
     union all
     select rc.subject_user_id, 'reported', rc.created_at, rc.id::text
-      from ${reportCase} rc where rc.subject_user_id is not null and rc.source = 'report'
+      from ${reportCase} rc where rc.subject_user_id is not null and rc.source = 'report' and rc.status <> 'dismissed'
     union all
     select rc.subject_user_id, 'report_upheld', coalesce(rc.decided_at, rc.updated_at), rc.id::text
       from ${reportCase} rc where rc.subject_user_id is not null and rc.status = 'actioned'`;
@@ -113,20 +114,17 @@ export const needsWatching = (r: MemberRow) => r.total > 0 || r.suspendedAt !== 
 
 /** Every member with their counts. Fine for thousands of members; page it when Yabe outgrows that. */
 export async function memberLog(sort: Sort = "total") {
-  const marks = marksSql();
-  const [members, counts, totals] = await Promise.all([
+  const [members, grouped] = await Promise.all([
     db.select({ id: user.id, name: user.name, email: user.email, joinedAt: user.createdAt, suspendedAt: user.suspendedAt }).from(user),
-    db.execute<{ member_id: string; kind: Mark; n: number }>(
-      sql`select member_id, kind, count(distinct ref)::int as n from (${marks}) m group by member_id, kind`,
-    ),
-    db.execute<{ member_id: string; total: number; last_ms: string }>(
-      sql`select member_id, count(distinct ref)::int as total, ${ms(sql`max(at)`)} as last_ms from (${marks}) m group by member_id`,
-    ),
+    // One pass over the marks: a row per member and kind, plus a row per member (kind null) for the total.
+    db.execute<{ member_id: string; kind: Mark | null; n: number; last_ms: string }>(sql`
+      select member_id, kind, count(distinct ref)::int as n, ${ms(sql`max(at)`)} as last_ms
+        from (${marksSql()}) m group by grouping sets ((member_id, kind), (member_id))`),
   ]);
   return buildMemberRows(
     members,
-    counts.map((c) => ({ memberId: c.member_id, kind: c.kind, n: c.n })),
-    totals.map((t) => ({ memberId: t.member_id, total: t.total, lastAt: new Date(Number(t.last_ms)) })),
+    grouped.flatMap((g) => (g.kind ? [{ memberId: g.member_id, kind: g.kind, n: g.n }] : [])),
+    grouped.flatMap((g) => (g.kind ? [] : [{ memberId: g.member_id, total: g.n, lastAt: new Date(Number(g.last_ms)) }])),
     sort,
   );
 }
@@ -135,14 +133,27 @@ export async function memberLog(sort: Sort = "total") {
 // One member's history
 // ---------------------------------------------------------------------------
 
+export const TAGS = ["Refund", "Chargeback", "Fault", "Report", "Staff"] as const;
+export type Tag = (typeof TAGS)[number];
+
 export type HistoryEvent = {
   at: Date;
-  /** "mark" rows are the ones counted on the Members table. */
-  tone: "mark" | "staff" | "plain";
+  /** What kind of line it is, shown as a small label. None for plain facts like joining. */
+  tag?: Tag;
+  /** True for the lines counted against the member on the Members table. */
+  mark: boolean;
   text: string;
-  /** Extra detail in grey: the item, the amount, who on staff. */
+  /** Extra detail in grey: the item, the reason, who on staff. */
   note?: string;
   href?: string;
+};
+
+/** How each staff step on an account reads in the member's history. */
+const STAFF_STEP: Record<string, string> = {
+  "Suspended a member": "Account suspended",
+  "Unsuspended a member": "Suspension lifted",
+  "Renamed a member": "Display name changed",
+  "Waived a cancellation fee": "Cancellation fee waived",
 };
 
 const DECISION: Record<string, string> = {
@@ -160,13 +171,12 @@ const money = formatMoney;
 export async function memberHistory(memberId: string): Promise<HistoryEvent[]> {
   const [u] = await db.select({ createdAt: user.createdAt }).from(user).where(eq(user.id, memberId));
   if (!u) return [];
-  const [marks, refunds, charges, actions, logs] = await Promise.all([
-    db.execute<{ kind: Mark; at_ms: string; ref: string; title: string | null; price_cents: number | null; buyer_id: string | null; chargeback: string | null; decision: string | null }>(sql`
-      select m.kind, ${ms(sql`m.at`)} as at_ms, m.ref, l.title, d.price_cents, d.buyer_id, d.chargeback, rc.decision
+  const [marks, refunds, charges, cases, actions, logs] = await Promise.all([
+    db.execute<{ kind: Mark; at_ms: string; ref: string; title: string | null; buyer_id: string; chargeback: string | null }>(sql`
+      select m.kind, ${ms(sql`m.at`)} as at_ms, m.ref, l.title, d.buyer_id, d.chargeback
         from (${marksSql()}) m
-        left join ${deal} d on d.id::text = m.ref
+        join ${deal} d on d.id::text = m.ref
         left join ${listing} l on l.id = d.listing_id
-        left join ${reportCase} rc on rc.id::text = m.ref
         where m.member_id = ${memberId}`),
     // Refund amounts and exact times come from the books, one line per refund.
     db
@@ -176,6 +186,10 @@ export async function memberHistory(memberId: string): Promise<HistoryEvent[]> {
       .innerJoin(listing, eq(listing.id, deal.listingId))
       .where(sql`${moneyEntry.kind} = 'refund' and (${deal.buyerId} = ${memberId} or ${deal.sellerId} = ${memberId})`),
     db.select().from(sellerCharge).where(eq(sellerCharge.sellerId, memberId)),
+    db
+      .select({ id: reportCase.id, status: reportCase.status, createdAt: reportCase.createdAt })
+      .from(reportCase)
+      .where(sql`${reportCase.subjectUserId} = ${memberId} and ${reportCase.source} = 'report'`),
     db
       .select({ at: staffAction.createdAt, action: staffAction.action, details: staffAction.details, staffName: user.name })
       .from(staffAction)
@@ -192,54 +206,69 @@ export async function memberHistory(memberId: string): Promise<HistoryEvent[]> {
       .limit(200),
   ]);
 
-  const events: HistoryEvent[] = [{ at: u.createdAt, tone: "plain", text: "Joined Yabe" }];
+  const events: HistoryEvent[] = [{ at: u.createdAt, mark: false, text: "Joined Yabe" }];
   const refundedDeals = new Set(refunds.map((r) => r.dealId));
   for (const r of refunds) {
     events.push({
       at: r.at,
-      tone: "mark",
-      text: r.buyerId === memberId ? `Got a ${money(-r.cents)} refund as the buyer` : `A buyer was refunded ${money(-r.cents)} on their sale`,
+      tag: "Refund",
+      mark: true,
+      text: r.buyerId === memberId ? `Got ${money(-r.cents)} back as the buyer` : `Their buyer got ${money(-r.cents)} back`,
       note: r.title,
       href: `/admin/deals/${r.dealId}`,
     });
   }
+  // Deal marks (report cases have no deal, so the join above leaves them to the list below).
   for (const m of marks) {
     const at = new Date(Number(m.at_ms));
-    const deal$ = { note: m.title ?? undefined, href: `/admin/deals/${m.ref}` };
+    const on = { at, mark: true, note: m.title ?? undefined, href: `/admin/deals/${m.ref}` };
     const cb = m.chargeback === "open" ? "bank still deciding" : m.chargeback === "won" ? "Yabe won" : "Yabe lost";
     if (m.kind === "refund_received" || m.kind === "refund_on_sale") {
       // Normally shown from the books above; this covers a refund the books don't have.
-      if (!refundedDeals.has(m.ref)) events.push({ at, tone: "mark", text: m.kind === "refund_received" ? "Got a refund as the buyer" : "A buyer was refunded on their sale", ...deal$ });
-    } else if (m.kind === "chargeback_filed") events.push({ at, tone: "mark", text: `Filed a chargeback with their bank (${cb})`, ...deal$ });
-    else if (m.kind === "chargeback_on_sale") events.push({ at, tone: "mark", text: `A buyer filed a chargeback on their sale (${cb})`, ...deal$ });
-    else if (m.kind === "report_turned_down") events.push({ at, tone: "mark", text: "Reported a problem; staff turned it down and paid the seller", ...deal$ });
-    else if (m.kind === "at_fault" && m.buyer_id === memberId) events.push({ at, tone: "mark", text: "Found at fault as the buyer when a deal was refunded", ...deal$ });
-    else if (m.kind === "reported") {
-      events.push({ at, tone: "mark", text: "Reported by another member", note: m.decision ? `Staff: ${DECISION[m.decision] ?? m.decision}` : "Not decided yet", href: `/admin/reports/${m.ref}` });
-    }
-    // "report_upheld" shows as the staff decision below; a seller's "at_fault" as the cancellation fee below.
+      if (!refundedDeals.has(m.ref)) events.push({ ...on, tag: "Refund", text: m.kind === "refund_received" ? "Got money back as the buyer" : "Their buyer got money back" });
+    } else if (m.kind === "chargeback_filed") events.push({ ...on, tag: "Chargeback", text: `Disputed the charge with their bank (${cb})` });
+    else if (m.kind === "chargeback_on_sale") events.push({ ...on, tag: "Chargeback", text: `Their buyer disputed the charge with the bank (${cb})` });
+    else if (m.kind === "report_turned_down") events.push({ ...on, tag: "Fault", text: "Reported a problem with a deal; staff turned it down and paid the seller" });
+    else if (m.kind === "at_fault" && m.buyer_id === memberId) events.push({ ...on, tag: "Fault", text: "Found at fault as the buyer when a deal was refunded" });
+    // A seller's "at_fault" shows as the cancellation fee below.
   }
   for (const c of charges) {
     const state = c.waivedAt ? "waived" : c.settledAt ? "paid" : `${money(c.amountCents - c.collectedCents)} still owed`;
+    const clawback = c.reason === CLAWBACK_REASON;
     events.push({
       at: c.createdAt,
-      tone: "mark",
-      text: c.reason === CLAWBACK_REASON ? `Payout of ${money(c.amountCents)} taken back after a lost chargeback` : `Found at fault as the seller: ${money(c.amountCents)} cancellation fee`,
-      note: `${c.reason} · ${state}`,
+      tag: clawback ? "Chargeback" : "Fault",
+      // The chargeback itself is the mark; taking the payout back is what Yabe did about it.
+      mark: !clawback,
+      text: clawback ? `Payout of ${money(c.amountCents)} taken back after a lost chargeback` : `Found at fault as the seller: ${money(c.amountCents)} cancellation fee`,
+      note: clawback ? state : `${c.reason} · ${state}`,
       href: `/admin/deals/${c.dealId}`,
+    });
+  }
+  for (const c of cases) {
+    const dismissed = c.status === "dismissed";
+    events.push({
+      at: c.createdAt,
+      tag: "Report",
+      mark: !dismissed,
+      text: dismissed ? "Reported by another member; dismissed, so it doesn't count" : "Reported by another member",
+      note: dismissed ? undefined : c.status === "actioned" ? "Staff acted on it" : "Waiting for staff",
+      href: `/admin/reports/${c.id}`,
     });
   }
   for (const a of actions) {
     const name = typeof a.details?.name === "string" ? ` to "${a.details.name}"` : "";
-    events.push({ at: a.at, tone: "staff", text: `Staff: ${a.action.charAt(0).toLowerCase()}${a.action.slice(1)}${name}`, note: `by ${a.staffName}` });
+    events.push({ at: a.at, tag: "Staff", mark: false, text: `${STAFF_STEP[a.action] ?? a.action}${name}`, note: `by ${a.staffName}` });
   }
   for (const l of logs) {
-    const what = l.action.startsWith("case_") ? (DECISION[l.action.slice(5)] ?? l.action.slice(5)) : l.action;
+    const step = l.action.startsWith("case_") ? l.action.slice(5) : l.action;
+    const what = DECISION[step] ?? step;
     events.push({
       at: l.at,
-      tone: "staff",
-      text: `Staff decided a report about them: ${what}`,
-      note: [l.detail !== what && l.detail !== l.action.slice(5) ? l.detail : null, l.staffName ? `by ${l.staffName}` : null].filter(Boolean).join(" · ") || undefined,
+      tag: "Staff",
+      mark: false,
+      text: `Report about them decided: ${what}`,
+      note: [l.detail !== what && l.detail !== step ? l.detail : null, l.staffName ? `by ${l.staffName}` : null].filter(Boolean).join(" · ") || undefined,
       href: l.caseId ? `/admin/reports/${l.caseId}` : undefined,
     });
   }

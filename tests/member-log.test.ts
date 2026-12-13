@@ -112,8 +112,9 @@ describe("members log (database)", () => {
     expect(by.maya.lastAt).toEqual(at("2026-12-09T00:00:00Z"));
     expect(by.jordan.counts).toMatchObject({ refund_on_sale: 1, chargeback_on_sale: 1, at_fault: 1 });
     expect(by.jordan.total).toBe(2);
-    expect(by.lee.counts).toMatchObject({ refund_on_sale: 1, reported: 2, report_upheld: 1, at_fault: 0 });
-    expect(by.lee.total).toBe(3);
+    // Lee: one refund on a sale and one upheld report. The dismissed report is not held against them.
+    expect(by.lee.counts).toMatchObject({ refund_on_sale: 1, reported: 1, report_upheld: 1, at_fault: 0 });
+    expect(by.lee.total).toBe(2);
     expect(by.staff.total).toBe(0);
     expect(rows[0].id).toBe("maya");
     expect(rows.filter(needsWatching).map((r) => r.id).sort()).toEqual(["jordan", "lee", "maya", "sam"]);
@@ -122,30 +123,39 @@ describe("members log (database)", () => {
     const maya = await memberHistory("maya");
     expect(maya.map((e) => e.text)).toEqual([
       "Found at fault as the buyer when a deal was refunded",
-      "Reported a problem; staff turned it down and paid the seller",
-      "Filed a chargeback with their bank (Yabe lost)",
-      "Got a $63.50 refund as the buyer",
-      "Got a refund as the buyer", // deal 4: no books line, so shown from the payment
-      "Got a $50 refund as the buyer",
+      "Reported a problem with a deal; staff turned it down and paid the seller",
+      "Disputed the charge with their bank (Yabe lost)",
+      "Got $63.50 back as the buyer",
+      "Got money back as the buyer", // deal 4: no books line, so shown from the payment
+      "Got $50 back as the buyer",
       "Joined Yabe",
     ]);
-    expect(maya[3]).toMatchObject({ at: at("2026-12-05T15:30:00Z"), href: `/admin/deals/${d1}`, tone: "mark" });
+    expect(maya[3]).toMatchObject({ at: at("2026-12-05T15:30:00Z"), href: `/admin/deals/${d1}`, tag: "Refund", mark: true });
 
     const jordan = (await memberHistory("jordan")).map((e) => e.text);
     expect(jordan).toContain("Found at fault as the seller: $5 cancellation fee");
     expect(jordan).toContain("Payout of $90 taken back after a lost chargeback");
-    expect(jordan).toContain("A buyer filed a chargeback on their sale (Yabe lost)");
-    expect(jordan).toContain("A buyer was refunded $50 on their sale");
+    expect(jordan).toContain("Their buyer disputed the charge with the bank (Yabe lost)");
+    expect(jordan).toContain("Their buyer got $50 back");
+
+    // The clawback explains the chargeback; it isn't a second mark.
+    const jordanAll = await memberHistory("jordan");
+    expect(jordanAll.find((e) => e.text.startsWith("Payout of"))).toMatchObject({ tag: "Chargeback", mark: false });
+    expect(jordanAll.filter((e) => e.mark).length).toBe(4); // two refund lines, one fee, one chargeback
 
     const lee = await memberHistory("lee");
-    expect(lee.filter((e) => e.text === "Reported by another member").map((e) => e.note).sort()).toEqual(["Staff: dismissed", "Staff: member warned"]);
-    expect(lee.find((e) => e.tone === "staff")).toMatchObject({
-      text: "Staff decided a report about them: member warned",
+    expect(lee.filter((e) => e.tag === "Report").map((e) => [e.text, e.mark]).sort()).toEqual([
+      ["Reported by another member", true],
+      ["Reported by another member; dismissed, so it doesn't count", false],
+    ]);
+    expect(lee.find((e) => e.tag === "Staff")).toMatchObject({
+      text: "Report about them decided: member warned",
       note: "Asked for payment outside Yabe · by Staff",
       href: `/admin/reports/${upheld.id}`,
+      mark: false,
     });
 
-    expect((await memberHistory("sam")).map((e) => e.text)).toEqual(["Staff: suspended a member", "Joined Yabe"]);
+    expect((await memberHistory("sam")).map((e) => e.text)).toEqual(["Account suspended", "Joined Yabe"]);
     expect(await memberHistory("nobody")).toEqual([]);
   });
 });
