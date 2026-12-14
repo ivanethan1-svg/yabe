@@ -11,9 +11,6 @@ export default async function Page({ searchParams }: PageProps<"/sign-in/code">)
   return (
     <div className="authcard">
       <h1 style={{ marginBottom: 12 }}>Enter your sign-in code</h1>
-      <p className="who" style={{ marginTop: 0 }}>
-        Open your authenticator app and enter the 6-digit code it shows for Yabe. The code changes every 30 seconds.
-      </p>
       <CodeForm next={next} />
     </div>
   );
