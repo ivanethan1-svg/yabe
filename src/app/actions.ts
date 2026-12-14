@@ -11,6 +11,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { emailConfigured, emailOwners, flushEmailsSoon } from "@/lib/email";
 import { inviteStaff, removeStaff, staffHome, type StaffArea } from "@/lib/staff";
+import { finishCodesReset, requestCodesReset } from "@/lib/staff-codes-reset";
 import { parseListingForm, type FieldErrors } from "@/lib/listing-input";
 import {
   acceptReturn,
@@ -226,6 +227,32 @@ export async function finishStaffCodes(prev: StaffCodesState, form: FormData): P
   );
   flushEmailsSoon();
   redirect(staffHome(me.staffRole!));
+}
+
+/**
+ * Lost the phone and the backup codes, step 1: the email and password again, then Yabe emails
+ * that address a one-time link. Three tries a day per account, so it can't be used to guess passwords.
+ */
+export async function requestStaffCodesReset(_prev: FormState, form: FormData): Promise<FormState & { sent?: boolean }> {
+  const email = String(form.get("email") ?? "").trim().toLowerCase();
+  if (!z.email().safeParse(email).success) return { error: "Enter a valid email address.", values: formValues(form) };
+  if (!emailConfigured()) return { error: "Yabe can't send email right now, so codes can't be reset this way. Contact a Yabe owner." };
+  const okEmail = await allowAttempt(`codes-reset:email:${email}`, 3, 24 * 60 * 60);
+  const okIp = await allowAttempt(`codes-reset:ip:${await clientIp()}`, 10, 60 * 60);
+  if (!okEmail || !okIp) return { error: "Too many tries. Wait a day and try again, or ask a Yabe owner for help.", values: formValues(form) };
+  const result = await requestCodesReset(email, String(form.get("password") ?? ""));
+  if (result === "bad_login") return { error: "That email and password don't match.", values: formValues(form) };
+  if (result === "no_codes") return { error: "This account has no sign-in codes to reset. Just sign in with your password." };
+  return { sent: true };
+}
+
+/** Step 2: the button on the page the emailed link opens. Codes go off and every device is signed out. */
+export async function confirmStaffCodesReset(_prev: FormState, form: FormData): Promise<FormState> {
+  if (!(await allowAttempt(`codes-reset-use:ip:${await clientIp()}`, 10, 15 * 60))) return { error: TOO_MANY };
+  const done = await finishCodesReset(String(form.get("token") ?? ""));
+  if (!done) return { error: "This link expired or was already used. Ask for a new one." };
+  flushEmailsSoon();
+  redirect(`/sign-in?codes=reset&next=${encodeURIComponent(done.next)}`);
 }
 
 export async function forgotPassword(_prev: FormState, form: FormData): Promise<FormState & { sent?: boolean }> {

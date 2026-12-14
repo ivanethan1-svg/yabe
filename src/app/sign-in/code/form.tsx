@@ -9,6 +9,11 @@ export function CodeForm({ next }: { next: string }) {
   const [backup, setBackup] = useState(false);
   return (
     <form className="f" action={action}>
+      <p className="who" style={{ margin: 0 }}>
+        {backup
+          ? "Enter one of the backup codes you saved when you set up sign-in codes. Each one works once."
+          : "Open your authenticator app and enter the 6-digit code it shows for Yabe. The code changes every 30 seconds."}
+      </p>
       {state.error && <p className="alert" role="alert">{state.error}</p>}
       <input type="hidden" name="next" value={next} />
       <input type="hidden" name="kind" value={backup ? "backup" : "app"} />
@@ -30,6 +35,11 @@ export function CodeForm({ next }: { next: string }) {
         </button>{" "}
         · <Link href="/sign-in">Start over</Link>
       </p>
+      {backup && (
+        <p className="who" style={{ margin: 0 }}>
+          No backup codes either? <Link href="/staff-codes/reset">Reset your sign-in codes by email</Link>
+        </p>
+      )}
     </form>
   );
 }
