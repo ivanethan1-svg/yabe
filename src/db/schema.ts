@@ -292,6 +292,8 @@ export const deal = pgTable(
     index("deal_listing_idx").on(t.listingId),
     index("deal_buyer_idx").on(t.buyerId),
     index("deal_seller_idx").on(t.sellerId),
+    // The daily job and the staff pages pick deals by where they stand.
+    index("deal_stage_idx").on(t.stage),
   ],
 );
 
@@ -385,7 +387,12 @@ export const payment = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [index("payment_deal_idx").on(t.dealId)],
+  (t) => [
+    index("payment_deal_idx").on(t.dealId),
+    // Stripe's messages name a payment by these ids.
+    index("payment_intent_idx").on(t.paymentIntentId),
+    index("payment_charge_idx").on(t.chargeId),
+  ],
 );
 
 // ---------------------------------------------------------------------------

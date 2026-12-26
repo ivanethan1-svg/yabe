@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { removeListingAction, takeDownListing } from "@/app/actions";
@@ -26,31 +27,36 @@ import { isHighValue, isPickupOnly } from "@/lib/rules";
 import { listingVisible } from "@/lib/moderation-rules";
 import { getCurrentUser } from "@/lib/session";
 
+// The tab title and the page both need the post: read it from the database once.
+const loadListing = cache(getListing);
+
 export async function generateMetadata({ params }: PageProps<"/listings/[id]">): Promise<Metadata> {
-  const l = await getListing((await params).id);
+  const l = await loadListing((await params).id);
   return { title: l ? `Wanted: ${l.title}` : "Listing not found" };
 }
 
 export default async function ListingPage({ params, searchParams }: PageProps<"/listings/[id]">) {
   const [{ id }, { posted }] = await Promise.all([params, searchParams]);
-  const [l, me] = await Promise.all([getListing(id), getCurrentUser()]);
+  const [l, me] = await Promise.all([loadListing(id), getCurrentUser()]);
   if (!l) notFound();
   const mine = me?.id === l.buyerId;
   const visible = listingVisible(l);
   // A post the AI checker is looking at, or held for staff, is only shown to its buyer and to staff.
   if (!visible && !mine && !isAdmin(me)) notFound();
-  // Price data: which members (not the buyer, not staff) open a post, and how often.
-  if (me && !mine && !isAdmin(me)) await recordListingView(l.id, me.id);
-  const [meRow] = me
-    ? await db.select({ a: user.shipFrom, payouts: user.payoutsEnabled }).from(user).where(eq(user.id, me.id))
-    : [];
+  const bidding = l.mode === "bids";
+  // Everything else the page needs, asked for together rather than one after another.
+  const [, [meRow], active, bids, bs] = await Promise.all([
+    // Price data: which members (not the buyer, not staff) open a post, and how often.
+    me && !mine && !isAdmin(me) ? recordListingView(l.id, me.id) : null,
+    me ? db.select({ a: user.shipFrom, payouts: user.payoutsEnabled }).from(user).where(eq(user.id, me.id)) : [],
+    me && l.status !== "open" ? activeDealForListing(l.id) : null,
+    bidding ? bidsForListing(l.id) : [],
+    bidding ? bidStatus(l) : null,
+  ]);
   const savedZip = meRow?.a?.zip ?? "";
   // Sellers set up payouts (Stripe checks their ID and bank) before they can bid.
   const needsPayouts = Boolean(me) && !meRow?.payouts;
-  const active = me && l.status !== "open" ? await activeDealForListing(l.id) : null;
   const myDeal = active && (active.buyerId === me?.id || active.sellerId === me?.id) ? active : null;
-  const bidding = l.mode === "bids";
-  const [bids, bs] = bidding ? await Promise.all([bidsForListing(l.id), bidStatus(l)]) : [[], null];
   const myBid = bids.find((b) => b.sellerId === me?.id) ?? null;
   const lowest = bids[0]?.cents ?? null;
   const maxNext = maxNextBidCents(l.priceCents, lowest);

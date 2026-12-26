@@ -53,6 +53,8 @@ export type DealView = {
   /** Set when the buyer picked this seller's bid. Counter-offers are off then. */
   bidId: string | null;
   shippingCents: number;
+  /** When both sides confirmed (the buyer's time to pay counts from here). */
+  confirmedAt: Date | null;
   paidAt: Date | null;
   shippedAt: Date | null;
   carrier: string | null;
@@ -92,6 +94,7 @@ const dealColumns = {
   counterCents: deal.counterCents,
   bidId: deal.bidId,
   shippingCents: deal.shippingCents,
+  confirmedAt: deal.confirmedAt,
   paidAt: deal.paidAt,
   shippedAt: deal.shippedAt,
   carrier: deal.carrier,
@@ -181,6 +184,28 @@ export async function getMessages(dealId: string): Promise<ChatMessage[]> {
     .from(message)
     .where(eq(message.dealId, dealId))
     .orderBy(asc(message.createdAt), asc(message.id));
+}
+
+/**
+ * A fingerprint of everything the deal page shows, if `userId` is the deal's buyer or seller:
+ * the deal itself, how many chat messages it has, its shipments and payments, and whether the
+ * seller can be paid. Any change to any of them gives a new fingerprint. One small query, so
+ * the open deal page can ask it every few seconds instead of reloading itself.
+ */
+export async function dealPulse(dealId: string, userId: string): Promise<string | null> {
+  if (!isUuid(dealId)) return null;
+  const [row] = await db.execute<{ v: string }>(sql`
+    select md5(
+      d::text
+      || s.payouts_enabled::text
+      || (select count(*) from message m where m.deal_id = d.id)::text
+      || coalesce((select string_agg(sh::text, '' order by sh.id) from shipment sh where sh.deal_id = d.id), '')
+      || coalesce((select string_agg(p::text, '' order by p.id) from payment p where p.deal_id = d.id), '')
+    ) as v
+    from deal d
+    join "user" s on s.id = d.seller_id
+    where d.id = ${dealId} and (d.buyer_id = ${userId} or d.seller_id = ${userId})`);
+  return row?.v ?? null;
 }
 
 /** The storage key of a photo message, if `userId` belongs to its deal. */

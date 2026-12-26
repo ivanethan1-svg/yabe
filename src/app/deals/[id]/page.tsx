@@ -39,7 +39,7 @@ import {
   stepsFor,
   type DealFacts,
 } from "@/lib/deal-rules";
-import { getDealForUser, getMessages, type DealView } from "@/lib/deals";
+import { dealPulse, getDealForUser, getMessages, type DealView } from "@/lib/deals";
 import { BUYER_PROTECTION_LABEL, buyerProtectionFee, buyerTotal, formatMoney, SELLER_FEE_LABEL, sellerFee, sellerPayout } from "@/lib/money";
 import { isHighValue, isPickupOnly, NEW_SELLER_PAYOUT_DAYS, NEW_SELLER_SALES, RETURN_INSPECTION_DAYS, SIGNATURE_FEE_CENTS } from "@/lib/rules";
 import { requireUser } from "@/lib/session";
@@ -47,7 +47,7 @@ import { BUYER_BACK_OUT_REASONS, SELLER_BACK_OUT_REASONS } from "@/lib/price-dat
 import { Chat, type ChatLine } from "./chat";
 import { CounterForm, LabelForm, PickupCodeForm, ProblemForm, ShipForm } from "./deal-forms";
 import { db } from "@/db";
-import { deal as dealTable, payment, shipment, user, type Address } from "@/db/schema";
+import { payment, shipment, user, type Address } from "@/db/schema";
 import { reconcileCheckouts } from "@/lib/payments";
 import { flushEmailsSoon } from "@/lib/email";
 import { pickupCode } from "@/lib/pickup-code";
@@ -68,36 +68,41 @@ export const metadata: Metadata = { title: "Deal" };
 export default async function DealPage({ params, searchParams }: PageProps<"/deals/[id]">) {
   const [{ id }, { paid }] = await Promise.all([params, searchParams]);
   const me = await requireUser(`/deals/${id}`);
-  let d = await getDealForUser(id, me.id);
+  // The deal's fingerprint is read before anything else, so a change that lands while the
+  // page loads makes the next check say "changed" (never the other way round).
+  const pulse = await dealPulse(id, me.id);
+  let d = pulse ? await getDealForUser(id, me.id) : null;
   if (!d) notFound();
   if (paid && d.role === "buyer" && d.stage === "confirmed") {
     await reconcileCheckouts(d.id);
     flushEmailsSoon();
     d = (await getDealForUser(id, me.id))!;
   }
-  const [messages, ships, [seller], [paidRow], [times]] = await Promise.all([
+  const [messages, ships, [seller], [paidRow]] = await Promise.all([
     getMessages(d.id),
     db.select().from(shipment).where(eq(shipment.dealId, d.id)),
-    db.select({ shipFrom: user.shipFrom, labelPrint: user.labelPrint }).from(user).where(eq(user.id, d.sellerId)),
+    // The seller's saved address and printer choice, which only the seller sees.
+    d.role === "seller"
+      ? db.select({ shipFrom: user.shipFrom, labelPrint: user.labelPrint }).from(user).where(eq(user.id, d.sellerId))
+      : [],
     db
       .select({ payoutCents: payment.payoutCents })
       .from(payment)
       .where(and(eq(payment.dealId, d.id), isNotNull(payment.transferId))),
-    db.select({ confirmedAt: dealTable.confirmedAt }).from(dealTable).where(eq(dealTable.id, d.id)),
   ]);
   const ship = ships.find((s) => !s.isReturn);
   const back = ships.find((s) => s.isReturn);
   const extras: Extras = {
     hasYabeLabel: Boolean(ship?.shippoTransactionId),
     trackingUrl: ship?.trackingUrl ?? null,
-    savedFrom: d.role === "seller" ? (seller?.shipFrom ?? null) : null,
-    savedPrint: d.role === "seller" ? (seller?.labelPrint ?? null) : null,
+    savedFrom: seller?.shipFrom ?? null,
+    savedPrint: seller?.labelPrint ?? null,
     label: ship?.shippoTransactionId
       ? { print: ship.labelPrint ?? "label_printer", parcel: ship.parcel, scanned: isScanned(ship.trackingStatus) }
       : null,
     returnLabel: back ? { carrier: back.carrier, trackingNumber: back.trackingNumber, trackingUrl: back.trackingUrl } : null,
     payoutCents: paidRow?.payoutCents ?? null,
-    confirmedAt: times?.confirmedAt ?? null,
+    confirmedAt: d.confirmedAt,
   };
 
   const otherName = d.role === "buyer" ? d.sellerName : d.buyerName;
@@ -123,6 +128,7 @@ export default async function DealPage({ params, searchParams }: PageProps<"/dea
           dealId={d.id}
           otherName={otherName}
           lines={lines}
+          pulse={pulse}
           canSend={chat.ok}
           closedReason={chat.ok ? undefined : chat.reason}
         />
