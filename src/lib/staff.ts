@@ -45,13 +45,23 @@ export function staffHome(role: StaffRole) {
 
 const isRole = (v: unknown): v is StaffRole => v === "owner" || v === "support" || v === "books";
 
+/**
+ * The staff level of an account, given the level it was invited at (its staff_member row), if any.
+ * Unconfirmed emails are never staff, and the owners set in Vercel are always owners.
+ */
+export function staffRoleFrom(u: { email: string; emailVerified: boolean }, invitedRole: string | null | undefined): StaffRole | null {
+  if (!u.emailVerified) return null;
+  if (adminEmails().includes(u.email.toLowerCase())) return "owner";
+  return isRole(invitedRole) ? invitedRole : null;
+}
+
 /** The staff level of an account with this email, or null. Unconfirmed emails are never staff. */
 export async function staffRoleOf(u: { email: string; emailVerified: boolean }): Promise<StaffRole | null> {
   if (!u.emailVerified) return null;
   const email = u.email.toLowerCase();
   if (adminEmails().includes(email)) return "owner";
   const [row] = await db.select({ role: staffMember.role }).from(staffMember).where(eq(staffMember.email, email));
-  return row && isRole(row.role) ? row.role : null;
+  return staffRoleFrom(u, row?.role);
 }
 
 export type TeamRow = {

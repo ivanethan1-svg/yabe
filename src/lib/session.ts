@@ -1,11 +1,12 @@
 import "server-only";
+import { cache } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { user, type StaffRole } from "@/db/schema";
+import { staffMember, user, type StaffRole } from "@/db/schema";
 import { auth } from "./auth";
-import { staffRoleOf } from "./staff";
+import { staffRoleFrom } from "./staff";
 
 export type CurrentUser = {
   id: string;
@@ -17,21 +18,26 @@ export type CurrentUser = {
   staffRole: StaffRole | null;
 };
 
-/** The signed-in user, or null for visitors. */
-export async function getCurrentUser(): Promise<CurrentUser | null> {
+/**
+ * The signed-in user, or null for visitors. Looked up once per page: the layout and the
+ * page both ask, and `cache` gives the second one the first one's answer. It is never
+ * kept between requests, so a suspension or a staff removal still works at once.
+ */
+export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const result = await auth.api.getSession({ headers: await headers() });
   if (!result) return null;
   const { id, name, email, emailVerified } = result.user;
   const twoFactorEnabled = Boolean((result.user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled);
+  // One question to the database for both: is the account suspended, and was it invited to staff?
+  const [row] = await db
+    .select({ suspendedAt: user.suspendedAt, invitedRole: staffMember.role })
+    .from(user)
+    .leftJoin(staffMember, eq(staffMember.email, sql`lower(${user.email})`))
+    .where(eq(user.id, id));
   // Staff suspended this account: treat it as signed out everywhere, even on an old session.
-  if (await isSuspended(id)) return null;
-  return { id, name, email, emailVerified, twoFactorEnabled, staffRole: await staffRoleOf({ email, emailVerified }) };
-}
-
-export async function isSuspended(userId: string) {
-  const [row] = await db.select({ at: user.suspendedAt }).from(user).where(eq(user.id, userId));
-  return Boolean(row?.at);
-}
+  if (!row || row.suspendedAt) return null;
+  return { id, name, email, emailVerified, twoFactorEnabled, staffRole: staffRoleFrom({ email, emailVerified }, row.invitedRole) };
+});
 
 /** The signed-in user. Visitors are sent to sign in, then back to `returnTo`. */
 export async function requireUser(returnTo: string): Promise<CurrentUser> {

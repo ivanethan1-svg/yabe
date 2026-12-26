@@ -9,6 +9,7 @@ import {
   confirmDeal,
   counterOffer,
   DealError,
+  dealPulse,
   getDealForUser,
   getMessages,
   listDealsForUser,
@@ -41,6 +42,31 @@ beforeEach(async () => {
 });
 
 describe("deals", () => {
+  it("the deal's fingerprint changes when the deal or its chat changes, and only then", async () => {
+    const l = await createListing("maya", base);
+    const dealId = await acceptListing(l, "jordan", "10001");
+    const first = await dealPulse(dealId, "maya");
+    expect(first).toMatch(/^[0-9a-f]{32}$/);
+    // Both sides see the same one, and nothing changing means the same answer again.
+    expect(await dealPulse(dealId, "jordan")).toBe(first);
+    expect(await dealPulse(dealId, "maya")).toBe(first);
+    // Someone outside the deal, or a made-up id, gets nothing.
+    expect(await dealPulse(dealId, "sam")).toBeNull();
+    expect(await dealPulse("not-a-deal", "maya")).toBeNull();
+
+    await sendMessage(dealId, "jordan", { body: "Still have the box." });
+    const afterMessage = await dealPulse(dealId, "maya");
+    expect(afterMessage).not.toBe(first);
+
+    await confirmDeal(dealId, "maya");
+    const afterConfirm = await dealPulse(dealId, "maya");
+    expect(afterConfirm).not.toBe(afterMessage);
+
+    // The seller finishing payout setup changes what the buyer's page says too.
+    await db.update(user).set({ payoutsEnabled: false }).where(eq(user.id, "jordan"));
+    expect(await dealPulse(dealId, "maya")).not.toBe(afterConfirm);
+  });
+
   it("accepting locks the listing to one seller and opens the chat", async () => {
     const l = await createListing("maya", base);
     const dealId = await acceptListing(l, "jordan", "10001");

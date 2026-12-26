@@ -155,6 +155,13 @@
       "when": 1797056905527,
       "tag": "0021_staff_team",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798293971796,
+      "tag": "0022_lookup_indexes",
+      "breakpoints": true
     }
   ]
 }

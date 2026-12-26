@@ -273,7 +273,8 @@ export async function bidsBySeller(sellerId: string): Promise<MyBid[]> {
       lowestCents: sql<number>`(select min(b2.cents)::int from bid b2 where b2.listing_id = ${listing.id})`,
       status: listing.status,
       biddingEndsAt: listing.biddingEndsAt,
-      dealId: sql<string | null>`(select ${deal.id} from ${deal} where ${deal.bidId} = ${bid.id} order by ${deal.createdAt} desc limit 1)`,
+      // The listing is named too so Postgres uses the deals-by-listing index instead of reading every deal.
+      dealId: sql<string | null>`(select ${deal.id} from ${deal} where ${deal.listingId} = ${bid.listingId} and ${deal.bidId} = ${bid.id} order by ${deal.createdAt} desc limit 1)`,
     })
     .from(bid)
     .innerJoin(listing, eq(listing.id, bid.listingId))

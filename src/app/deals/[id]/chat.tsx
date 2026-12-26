@@ -12,7 +12,10 @@ export type ChatLine = {
   at: string; // ISO time
 };
 
+/** How often the open page asks the server whether anything changed. */
 const POLL_MS = 4000;
+/** Reload anyway after this many quiet checks (about a minute), so deadlines and anything the check doesn't cover stay current. */
+const QUIET_CHECKS = 15;
 
 const noSubscribe = () => () => {};
 
@@ -45,6 +48,8 @@ export function Chat(props: {
   dealId: string;
   otherName: string;
   lines: ChatLine[];
+  /** Fingerprint of the deal as this page shows it (see dealPulse). */
+  pulse: string | null;
   canSend: boolean;
   closedReason?: string;
 }) {
@@ -61,13 +66,38 @@ export function Chat(props: {
     box.current?.scrollTo({ top: box.current.scrollHeight });
   }, [count]);
 
-  // Check for new messages every few seconds while the tab is visible.
+  // Every few seconds while the tab is visible, ask the server for the deal's fingerprint
+  // (one small query) and reload the page's contents only when it differs from the one this
+  // page was built with. Reloading on every check rebuilt the whole deal page each time.
+  const pulse = props.pulse;
   useEffect(() => {
-    const t = setInterval(() => {
-      if (document.visibilityState === "visible") router.refresh();
-    }, POLL_MS);
-    return () => clearInterval(t);
-  }, [router]);
+    let quiet = 0;
+    let busy = false;
+    async function check() {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      try {
+        const res = await fetch(`/api/deals/${props.dealId}/pulse`, { cache: "no-store" });
+        // Signed out or no longer part of the deal: reloading sends them to the right place.
+        const changed = !res.ok || (await res.json()).v !== pulse;
+        if (changed || ++quiet >= QUIET_CHECKS) {
+          quiet = 0;
+          router.refresh();
+        }
+      } catch {
+        // Offline for a moment: try again on the next check.
+      } finally {
+        busy = false;
+      }
+    }
+    const t = setInterval(check, POLL_MS);
+    // Coming back to the tab: check right away rather than waiting for the next tick.
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [router, props.dealId, pulse]);
 
   async function upload(file: File) {
     setUploading(true);
